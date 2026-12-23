@@ -1,7 +1,10 @@
 # who_moved_my_banner.py
+# 2026-12-23  Jonghyun Park w/ Claude  - v1.6: 없어진 것이 클릭 요소인지(클릭 데이터가 끊기는지) 아닌지를 문제 설명과 _history.csv 에도 적는다,
+#                                        줄어든 높이와 그만큼 위로 올라온 바로 아래 영역도 같이 적는다. 반대로 새로 생기거나 커져
+#                                        아래로 밀린 영역도 알린다. 내용이 같고 class 이름만 바뀐 컴포넌트는 사라짐으로 보지 않는다.
+#                                        지금까지의 기록을 접고 펼치는 HTML 하나로 쌓아 메일마다 첨부한다 (Outlook 본문은 접기를 지원하지 않는다)
 # 2026-12-23  Jonghyun Park w/ Claude  - v1.5: 사라졌거나 비어 버린 컴포넌트 안에 있던 클릭 요소의 link name 과 콜 값(v26, v25, p11, v33 …)을 메일에 적는다,
 #                                        '비어 있음' 을 알린 뒤 기준이 빈 상태로 덮여 다음 실행에 '복구됨' 이 잘못 나가던 문제 수정
-# 2026-12-23  Jonghyun Park w/ Claude  - v1.4: 이미 알린 '계속 문제' 는 메일에 적지 않는다 (새 문제와 복구만. 계속 건수는 로그와 _history.csv 에만)
 # (이전 버전 이력은 git history / GitHub Releases 참조 - 헤더에는 최근 2개 항목만 남긴다)
 r"""
 who_moved_my_banner - 캠페인 페이지의 컴포넌트가 조용히 사라지거나 비어 버리면 알린다.
@@ -32,6 +35,7 @@ who_moved_my_banner - 캠페인 페이지의 컴포넌트가 조용히 사라지
      - 그 컴포넌트에 있던 클릭 요소의 link name 과 콜 값을 표로 적는다. link name 은 페이지 태깅 속성(an-tr|an-ca|an-ac|an-la, 또는
        data-omni-type|data-omni)이고, 값이 어느 변수(v26, v25, p11, v33 …)로 가는지는 태깅 종류마다 한 번 실제 콜로 재어 TAG_SLOTS_JSON 에 둔다
        잴 때는 같은 태깅만 붙인 임시 링크를 누르고(실제 버튼의 이동, 장바구니 동작 없음) 그동안의 추적 요청은 막아 수집 서버로 보내지 않는다
+     - 새로 생기거나 크게 커진 컴포넌트도 한 번 알리고 바로 기준에 넣는다. 늘거나 준 높이만큼 움직인 바로 아래 영역을 같이 적는다
   6) 기준 갱신: 개수가 늘어난 종류는 새 상태를 기준으로 받아들인다. 줄어든 종류와 비어 버린 컴포넌트는 기준을 그대로 둔다
 
 실행:
@@ -90,11 +94,21 @@ MAIL_SUBJECT_PREFIX: str = f"[who_moved_my_banner][{CAMPAIGN_TAG}]"
 # 제목이 MAIL_SUBJECT_PREFIX 로 시작하는 메일만 옮기므로 promo 알림과 섞이지 않는다.
 MAIL_MOVE_TO_FOLDER: str = f"Alerts/{CAMPAIGN_TAG} component changes"
 MAIL_MOVE_WAIT_SEC: int = 300           # 보낸 메일이 받은편지함에 도착하기를 기다리는 상한(초). 못 오면 다음 실행 때 옮긴다
+MAIL_ATTACH_HISTORY: bool = True        # 지금까지의 기록을 쌓은 HTML (history_<CAMPAIGN_TAG>_<YYMMDD>_vN.html) 첨부
+TARGET_LABEL: str = "대상"              # 기록 HTML 의 APPENDIX 구분 이름: TARGET_SITES / EXTRA_URLS
+EXTRA_LABEL: str = "추가"
+HISTORY_MAX_MB: float = 8               # HTML 이 이 크기를 넘으면 오래된 건부터 이미지를 뺀다
 MAIL_ATTACH_SHOTS: bool = True          # 문제 페이지 전체 캡처 첨부
 SHOT_JPEG_QUALITY: int = 60
 COMP_SHOTS: bool = True                 # 컴포넌트 캡처 (기준 / 지금 비교 이미지)
 COMP_SHOT_MAX_HEIGHT: int = 1500        # 컴포넌트 캡처는 위에서 이 높이까지만 (px)
 COMP_SHOT_TIMEOUT_MS: int = 15_000
+SHIFT_MIN_PX: int = 30                  # 이만큼 이상 늘거나 줄었을 때만 아래 영역이 움직인 것을 적는다
+GROW_ALERT: bool = True                 # 새로 생기거나 커진 컴포넌트도 알린다 (한 번만. 바로 기준에 들어간다)
+GROW_MIN_PX: int = 200                  # 있던 컴포넌트가 이만큼 이상, 그리고 GROW_MIN_RATIO 배 이상 커져야 '커짐'
+GROW_MIN_RATIO: float = 1.5
+PAGE_GRID_COLS: int = 3                 # 같은 site 여러 페이지는 이 칸 수의 표로 묶어 보여 준다
+PAGE_GRID_IMAGE_WIDTH: int = 260        # 그 표 안 아래 영역 이미지 폭 (px)
 COMPARE_IMAGE_WIDTH: int = 420          # 메일 본문 비교 이미지 폭 (px)
 COMPARE_MAX_GONE_SHOTS: int = 3         # 사라짐 1건당 보여줄 기준 캡처 수
 
@@ -141,10 +155,12 @@ OUTPUT_DIR: Path = SCRIPT_DIR / "output"
 BASELINE_JSON: str = "_baseline.json"
 ALERT_STATE_JSON: str = "_alert_state.json"
 HISTORY_CSV: str = "_history.csv"
+EVENTS_JSON: str = "_events.json"        # 누적 HTML 의 원본 (건별 시작, 끝, 내용, 이미지)
 TAG_SLOTS_JSON: str = "_tag_slots.json"  # 태깅 종류별 콜 값 위치 실측
 RUN_LOG: str = "_run_latest.log"
 SHOT_SUBDIR: str = "shots"
 BASELINE_SHOT_SUBDIR: str = "baseline_shots"
+HISTORY_SUBDIR: str = "history"          # 메일에 붙인 기록 HTML 을 버전별로 남기는 폴더
 
 # ─── Outlook 연결 ──────────────────────────────────────────────────
 # 새 Outlook(olk.exe)은 COM 을 지원하지 않아 창 없는 클래식 OUTLOOK.EXE(-Embedding)를 띄워 쓴다.
@@ -495,6 +511,7 @@ def compare(base: list[dict], now: list[dict]) -> list[dict]:
     issues: list[dict] = []
     if not now:
         return [{"kind": "열기 실패", "type": "-", "n": 0, "detail": "컴포넌트를 하나도 못 찾음"}]
+    base = _align_types(base, now)
     by_b: dict[str, list[dict]] = {}
     by_n: dict[str, list[dict]] = {}
     for c in base:
@@ -504,14 +521,19 @@ def compare(base: list[dict], now: list[dict]) -> list[dict]:
     if len(now) < len(base) * MOSTLY_GONE_RATIO:
         issues.append({"kind": "대부분 사라짐", "type": "-", "n": len(base) - len(now),
                        "detail": f"기준 {len(base)}개 중 {len(now)}개만 보임 (로드 실패일 수도 있음)"})
+    matched = {t: _match(bl, by_n.get(t, [])) for t, bl in by_b.items()}
+    alive = {id(b): n for m in matched.values() for b, n, _ in m[0]}
+    added = any(t not in by_b for t in by_n) or any(m[2] for m in matched.values())
     for t, bl in by_b.items():
         nl = by_n.get(t, [])
-        pairs, gone, _ = _match(bl, nl)
+        pairs, gone, _ = matched[t]
         if len(nl) < len(bl):
             issues.append({"kind": "사라짐", "type": t, "n": len(bl) - len(nl),
                            "detail": f"{len(bl)}개 → {len(nl)}개. 사라진 것: "
                                      + " / ".join(_label(g)[:50] for g in gone[:3]),
                            "sig": " / ".join(_sig(g) for g in gone),
+                           "lost_links": sum(g["links"] for g in gone),
+                           "shift": _merge_shifts([_shift_info(base, g, g["h"], alive, added) for g in gone]),
                            "clicks": [t for g in gone for t in g["clicks"]] if all("clicks" in g for g in gone) else None,
                            "base_shots": [g["shot"] for g in gone[:COMPARE_MAX_GONE_SHOTS] if g.get("shot")],
                            "now_shot": ""})
@@ -522,10 +544,109 @@ def compare(base: list[dict], now: list[dict]) -> list[dict]:
                 issues.append({"kind": "비어 있음", "type": t, "n": i,
                                "detail": f"{i}번째, {why}. 기준 때 내용: {_label(b)[:60]}",
                                "sig": _sig(b),
+                               "lost_links": max(b["links"] - n["links"], 0),
+                               "shift": _merge_shifts([_shift_info(base, b, b["h"] - n["h"], alive, added)]),
                                "clicks": _lost_clicks(b, n),
                                "base_shots": [b["shot"]] if b.get("shot") else [],
                                "now_shot": n.get("shot") or ""})
+    if GROW_ALERT:
+        paired = {id(n): b for m in matched.values() for b, n, _ in m[0]}
+        lost = any(m[1] for m in matched.values())
+        for t, nl in by_n.items():
+            pairs, _, fresh = matched.get(t, ([], [], nl))
+            if len(nl) < len(by_b.get(t, [])):
+                continue                        # 줄어든 종류는 기준이 안 바뀌어 매번 다시 나온다
+            for n in fresh:
+                k = len(n.get("clicks") or []) or n["links"]
+                issues.append({"kind": "새로 생김", "type": t, "n": 1 + next(j for j, x in enumerate(nl) if x is n),
+                               "detail": f"{len(by_b.get(t, []))}개 → {len(nl)}개. 새로 생긴 것: {_label(n)[:60]}. "
+                                         + (f"클릭 요소 {k}개" if k else "클릭 요소 아님 (링크, 버튼 없음)"),
+                               "sig": _sig(n), "shift": _merge_shifts([_shift_info(now, n, -n["h"], paired, lost)]),
+                               "base_shots": [], "now_shot": n.get("shot") or ""})
+            for b, n, i in pairs:
+                if n["h"] - b["h"] >= GROW_MIN_PX and n["h"] >= b["h"] * GROW_MIN_RATIO:
+                    issues.append({"kind": "커짐", "type": t, "n": i,
+                                   "detail": f"{i}번째, 높이 {b['h']} → {n['h']}px. 내용: {_label(n)[:60]}",
+                                   "sig": _sig(n), "shift": _merge_shifts([_shift_info(now, n, b["h"] - n["h"], paired, lost)]),
+                                   "base_shots": [b["shot"]] if b.get("shot") else [], "now_shot": n.get("shot") or ""})
+    for it in issues:
+        if CLICK_INFO and "clicks" in it:
+            it["detail"] += ". " + _click_note(it["clicks"], it.pop("lost_links"))
+        elif "lost_links" in it:
+            it.pop("lost_links")
     return issues
+
+
+def _click_note(clicks: list[dict] | None, links: int) -> str:
+    """없어진 것 안에 클릭 요소가 있었는지 한 줄. 기준에 클릭 기록이 없으면 링크, 버튼 수로 판단한다."""
+    n = len(clicks) if clicks is not None else links
+    if not n:
+        return "클릭 요소 아님 (링크, 버튼 없음 - 끊기는 클릭 데이터 없음)"
+    return f"클릭 요소 {n}개 없어짐 (클릭 데이터 끊김)"
+
+
+def _shift_info(order: list[dict], c: dict, px: int, alive: dict[int, dict], offset: bool) -> dict | None:
+    """c 가 px 만큼 줄거나(양수) 늘어(음수) 움직인 바로 아래 영역. 제목처럼 클릭 요소가 없으면 그 아래 첫 클릭 영역도 넣는다.
+    order = c 가 들어 있는 페이지 순서 목록, alive = 기준과 지금 둘 다 있는 컴포넌트(id → 짝), offset = 반대 방향 변화도 있는지"""
+    if abs(px) < SHIFT_MIN_PX:
+        return None
+    i = next(k for k, x in enumerate(order) if x is c)
+    below = [x for x in order[i + 1:] if id(x) in alive]
+    if not below:
+        return None
+    picks = [below[0]]
+    if not below[0]["links"]:
+        picks += [x for x in below if x["links"]][:1]
+    # 이번에 찍은 캡처가 있으면 그것, 없으면 기준 캡처
+    return {"px": px, "offset": offset,
+            "below": [{"type": x["type"], "label": _label(x)[:40].strip(), "links": x["links"],
+                       "shot": alive[id(x)].get("shot") or x.get("shot") or ""} for x in picks]}
+
+
+def _merge_shifts(infos: list[dict | None]) -> list[dict]:
+    """이어진 컴포넌트가 같이 빠지면 바로 아래 영역이 같다. 그때는 높이를 더해 하나로 적는다."""
+    out: list[dict] = []
+    for s in infos:
+        if s and out and out[-1]["below"] == s["below"]:
+            out[-1]["px"] += s["px"]
+        elif s:
+            out.append(s)
+    return out
+
+
+def _shift_head(s: dict) -> str:
+    how, effect = ("짧아져", "올라옴") if s["px"] > 0 else ("길어져", "내려감")
+    return f"약 {abs(s['px'])}px {how} 아래 영역이 {effect}"
+
+
+def _shift_effect(s: dict) -> str:
+    return (f"노출, 클릭이 조금 {'늘' if s['px'] > 0 else '줄'} 수 있음"
+            + (". 반대로 움직인 컴포넌트도 있어 상쇄될 수 있음" if s["offset"] else ""))
+
+
+def _shift_text(shifts: list[dict]) -> str:
+    """_history.csv 용 한 줄."""
+    return " / ".join(f"{_shift_head(s)}: " + " → ".join(f"{x['type']} '{x['label']}'" for x in s["below"])
+                      + f" ({_shift_effect(s)})" for s in shifts)
+
+
+def _align_types(base: list[dict], now: list[dict]) -> list[dict]:
+    """내용(문구)이 같은데 종류(class 이름)만 바뀐 기준 컴포넌트를 지금 이름으로 맞춘다 (배포마다 class 가 바뀌는 사이트)."""
+    from collections import Counter
+    extra = Counter(c["type"] for c in now)
+    extra.subtract(Counter(c["type"] for c in base))
+    out = []
+    for b in base:
+        text = (b.get("text") or "").strip()
+        n = None
+        if extra[b["type"]] < 0 and len(text) >= 10:
+            n = next((x for x in now if extra[x["type"]] > 0 and (x.get("text") or "").strip() == text), None)
+        if n:
+            extra[b["type"]] += 1
+            extra[n["type"]] -= 1
+            b = {**b, "type": n["type"]}
+        out.append(b)
+    return out
 
 
 def _went_empty(b: dict, n: dict) -> bool:
@@ -585,6 +706,7 @@ def issue_key(url: str, it: dict) -> str:
 
 def merge_baseline(base: list[dict], now: list[dict]) -> list[dict]:
     """개수가 같거나 늘어난 종류는 지금 상태로 바꾸고, 줄어든 종류는 기준을 그대로 둔다. 순서는 지금 페이지 순서."""
+    base = _align_types(base, now)
     by_b: dict[str, list[dict]] = {}
     by_n: dict[str, list[dict]] = {}
     for c in base:
@@ -601,7 +723,16 @@ def merge_baseline(base: list[dict], now: list[dict]) -> list[dict]:
     # 비어 버린 것은 비기 전 기준을 남긴다. 빈 상태를 기준으로 받으면 다음 실행에 '복구됨' 으로 잘못 나간다
     held = {id(n): b for t in keep_now for b, n, _ in _match(by_b.get(t, []), by_n[t])[0] if _went_empty(b, n)}
     out = [held.get(id(c), c) for c in now if c["type"] in keep_now]
-    out += [c for t, bl in by_b.items() if t not in keep_now for c in bl]
+    # 기준에 남긴 것은 원래 있던 자리(앞 컴포넌트 바로 뒤)에 넣는다. 끝에 몰아 두면 '바로 아래 영역' 을 못 찾는다
+    place = {id(b): held.get(id(n), n) for t in keep_now for b, n, _ in _match(by_b.get(t, []), by_n[t])[0]}
+    at = 0
+    for b in base:
+        x = place.get(id(b))
+        if x is None and b["type"] not in keep_now:
+            out.insert(at, b)
+            x = b
+        if x is not None:
+            at = 1 + next(k for k, y in enumerate(out) if y is x)
     return out
 
 
@@ -700,10 +831,11 @@ def _group_rows(rows: list[dict]) -> list[dict]:
         k = (r["site"], r["kind"], r["type"], r.get("sig") or "\0" + r["url"])
         g = groups.get(k)
         if g is None:
-            groups[k] = g = {**r, "urls": [], "page_shots": []}
+            groups[k] = g = {**r, "urls": [], "page_shots": [], "shifts": []}
         elif not g.get("base_shots") and r.get("base_shots"):
             g["base_shots"] = r["base_shots"]
         g["urls"].append(r["url"])
+        g["shifts"].append(r.get("shift") or [])        # 아래 영역은 페이지마다 다르다 (urls 와 같은 순서)
         if r.get("page_shot"):
             g["page_shots"].append(r["page_shot"])
     return list(groups.values())
@@ -715,37 +847,74 @@ def _pages_html(g: dict) -> str:
     return (f"<b>{len(g['urls'])}개 페이지</b><br>" if len(g["urls"]) > 1 else "") + links
 
 
-def _compare_html(rows: list[dict], images: list[tuple[str, Path]]) -> str:
+def _compare_html(rows: list[dict], images: list[tuple[str, Path]], heading: bool = True) -> str:
     """새 문제마다 기준 캡처 / 지금 캡처를 나란히. images 에 (cid, 경로) 를 채운다."""
     import html as _h
     esc = _h.escape
 
-    def img(rel: str) -> str:
+    def img(rel: str, width: int = COMPARE_IMAGE_WIDTH) -> str:
         p = OUTPUT_DIR / rel
         if not rel or not p.exists():
             return ""
         cid = f"wmmb{len(images)}"
         images.append((cid, p))
-        return f'<img src="cid:{cid}" width="{COMPARE_IMAGE_WIDTH}" style="border:1px solid #ccc">'
+        return f'<img src="cid:{cid}" width="{width}" style="border:1px solid #ccc">'
 
     out, slots = [], _load_json(TAG_SLOTS_JSON)
     for r in rows:
         base_imgs = "<br>".join(x for x in (img(s) for s in r.get("base_shots") or []) if x)
         now_img = img(r.get("now_shot") or "")
-        if not base_imgs and not now_img and r["kind"] not in ("사라짐", "비어 있음"):
+        if not base_imgs and not now_img and r["kind"] not in ("사라짐", "비어 있음", *_GROW_KINDS):
             continue
-        left = base_imgs or '<span style="color:#999">기준 캡처 없음 (캡처 기능 추가 전에 잡힌 기준)</span>'
+        left = base_imgs or ('<span style="color:#999">없었음</span>' if r["kind"] == "새로 생김" else "") or '<span style="color:#999">기준 캡처 없음 (캡처 기능 추가 전에 잡힌 기준)</span>'
         right = now_img or ('<span style="color:#c00">사라짐</span>' if r["kind"] == "사라짐"
                             else '<span style="color:#999">캡처 없음</span>')
-        out.append(f'<p style="margin:14px 0 4px"><b>{esc(r["site"])}</b> · {esc(r["kind"])} · '
-                   f'<code>{esc(r["type"])}</code><br>{_pages_html(r)}</p>'
+        head = (f'<p style="margin:14px 0 4px"><b>{esc(r["site"])}</b> · {esc(r["kind"])} · '
+                   f'<code>{esc(r["type"])}</code><br>'
+                   + (f'{len(r["urls"])}개 페이지' if any(r["shifts"]) and len(r["urls"]) > 1 else _pages_html(r)) + '</p>')
+        out.append((head if heading else "") +
                    '<table style="border-collapse:collapse;font-size:9pt" border="1" cellpadding="4">'
                    '<tr style="background:#eee"><th>기준</th><th>지금</th></tr>'
                    f'<tr><td valign="top">{left}</td><td valign="top">{right}</td></tr></table>'
-                   + _clicks_html(r, slots))
+                   + _clicks_html(r, slots) + _shift_html(r, img))
     if not out:
         return ""
-    return '<p style="margin-top:18px"><b>기준 / 지금 비교</b></p>' + "".join(out)
+    return ('<p style="margin-top:18px"><b>기준 / 지금 비교</b></p>' if heading else "") + "".join(out)
+
+
+_STILL_LABEL = {"사라짐": "현재도 없음", "대부분 사라짐": "현재도 대부분 없음"}     # 아직 안 끝난 건의 표시
+VOID_KIND = "오탐"            # _events.json 에서 kind 를 이렇게 바꾸면 기록 건수에서 뺀다
+PAGE_GRID_MARK = 'class="pages"'
+_GROW_KINDS = ("새로 생김", "커짐")
+
+
+def _shift_html(g: dict, img) -> str:
+    """움직인 바로 아래 영역(컴포넌트 종류, 문구, 이미지)을 페이지마다 한 칸씩, PAGE_GRID_COLS 칸 표로."""
+    import html as _h
+    esc = _h.escape
+    if not any(g["shifts"]):
+        return ""
+    heads = {(_shift_head(s), _shift_effect(s)) for shifts in g["shifts"] for s in shifts}
+    same = len(heads) == 1              # 모든 페이지가 같으면 표 위에 한 번만 적는다
+    cells = []
+    for url, shifts in zip(g["urls"], g["shifts"]):
+        name = url.split("://", 1)[-1].split("/", 1)[-1]
+        out = [f'<a href="{esc(url)}"><b>{esc(name)}</b></a>']
+        for s in shifts:
+            if not same:
+                out.append(f"{_shift_head(s)} ({_shift_effect(s)})")
+            for k, x in enumerate(s["below"]):
+                out.append(("바로 아래: " if k == 0 else "그 아래 첫 클릭 영역: ") + f'<code>{esc(x["type"])}</code><br>'
+                           + esc(x["label"]) + ("" if x["links"] else ' <span style="color:#888">(클릭 요소 아님)</span>'))
+                out.append(img(x["shot"], PAGE_GRID_IMAGE_WIDTH) or '<span style="color:#999">캡처 없음</span>')
+        if not shifts:
+            out.append('<span style="color:#888">움직인 아래 영역 없음</span>')
+        cells.append(f'<td valign="top" width="{PAGE_GRID_IMAGE_WIDTH + 10}">' + "<br>".join(out) + "</td>")
+    n = PAGE_GRID_COLS
+    trs = "".join("<tr>" + "".join(cells[i:i + n]) + "</tr>" for i in range(0, len(cells), n))
+    head = " (".join(next(iter(heads))) + ")" if same else "움직인 아래 영역"
+    return (f'<p style="margin:8px 0 2px;font-size:9pt"><b>{esc(head)}</b></p>'
+            f'<table {PAGE_GRID_MARK} style="border-collapse:collapse;font-size:9pt" border="1" cellpadding="4">' + trs + "</table>")
 
 
 def _clicks_html(r: dict, slots: dict) -> str:
@@ -757,7 +926,7 @@ def _clicks_html(r: dict, slots: dict) -> str:
     if r["clicks"] is None:
         return '<p style="margin:4px 0;color:#666;font-size:9pt">없어진 클릭 요소: 기준에 기록 없음 (v1.5 전에 잡힌 기준)</p>'
     if not r["clicks"]:
-        return '<p style="margin:4px 0;color:#666;font-size:9pt">없어진 클릭 요소: 없음</p>'
+        return '<p style="margin:4px 0;color:#666;font-size:9pt"><b>클릭 요소 아님</b> - 링크, 버튼이 없어 끊기는 클릭 데이터 없음</p>'
     out = [f'<p style="margin:6px 0 2px;font-size:9pt"><b>없어진 클릭 요소 {len(r["clicks"])}개</b></p>'
            '<table style="border-collapse:collapse;font-size:9pt" border="1" cellpadding="4">'
            '<tr style="background:#eee"><th>버튼</th><th>link name</th><th>콜 값</th></tr>']
@@ -788,14 +957,199 @@ def _mail_html(new: list[dict], recovered: list[dict],
     new, recovered = _group_rows(new), _group_rows(recovered)
     parts = ['<div style="font-family:Malgun Gothic,Arial;font-size:10.5pt">']
     if new:
-        parts.append(f"<p><b>새로 발견 {len(new)}건</b></p>" + table(new))
+        lost, grown = [r for r in new if r["kind"] not in _GROW_KINDS], [r for r in new if r["kind"] in _GROW_KINDS]
+        if lost:
+            parts.append(f"<p><b>새로 발견 {len(lost)}건</b></p>" + table(lost))
+        if grown:
+            parts.append(f"<p><b>새로 생기거나 커짐 {len(grown)}건</b></p>" + table(grown))
         if images is not None and COMP_SHOTS:
             parts.append(_compare_html(new, images))
     if recovered:
         parts.append(f"<p><b>복구됨 {len(recovered)}건</b></p>" + table(recovered))
-    parts.append('<p style="color:#888;margin-top:16px">제품, 문구가 바뀐 건 알리지 않습니다. 의도된 변경이면 '
-                 '<code>python who_moved_my_banner.py --rebaseline &lt;site&gt;</code> 로 기준을 다시 잡으세요.</p></div>')
+    parts.append('<p style="color:#888;margin-top:16px">제품, 문구가 바뀐 건 알리지 않습니다.'
+                 + (" 지금까지의 기록은 첨부한 history HTML 에서 건별로 펼쳐 볼 수 있습니다." if MAIL_ATTACH_HISTORY else "") + '</p></div>')
     return "".join(parts)
+
+
+def _embed_images(html: str, images: list[tuple[str, Path]]) -> str:
+    import base64
+    for cid, p in images:
+        html = html.replace(f'src="cid:{cid}"', f'src="data:image/jpeg;base64,{base64.b64encode(p.read_bytes()).decode()}"')
+    return html
+
+
+def _load_events() -> list[dict]:
+    return _load_json(EVENTS_JSON).get("events", [])
+
+
+def _update_events(run_at: str, new: list[dict], open_keys: dict[str, dict], checked: set[str], rebased: set[str]) -> None:
+    """새 문제를 기록에 더하고, 더 이상 안 보이는 문제에 끝난 시각을 적는다. 이미 열려 있는 문제는 다시 더하지 않는다
+    (메일이 실패해 다음 실행에 '새 문제' 로 또 오는 경우)."""
+    events = _load_events()
+    for e in events:
+        if e["end"] or not any(u in checked for u in e["urls"]):
+            continue
+        if any(u in rebased for u in e["urls"]):
+            e["end"], e["how"] = run_at, "바뀐 상태를 새 기준으로 반영"
+        elif not any(k in open_keys for k in e["keys"]):
+            e["end"], e["how"] = run_at, "복구됨"
+    known = {k for e in events if not e["end"] for k in e["keys"]}
+    for g in _group_rows([r for r in new if issue_key(r["url"], r) not in known]):
+        images: list[tuple[str, Path]] = []
+        body = _embed_images(_compare_html([g], images, heading=False), images)
+        once = g["kind"] in _GROW_KINDS
+        events.append({"start": run_at, "end": run_at if once else "", "how": "한 번만 알림" if once else "",
+                       "site": g["site"], "kind": g["kind"], "type": g["type"], "urls": g["urls"],
+                       "keys": [issue_key(u, g) for u in g["urls"]], "detail": g["detail"], "html": body})
+    _save_json(EVENTS_JSON, {"events": events})
+
+
+_HISTORY_CSS = """
+:root{--navy:#003D5B;--teal-d:#0B7A75;--line:#E3E7E9;--ink2:#5B666B}
+*{box-sizing:border-box}
+body{margin:0;background:#F3F5F7;color:#1F2A30;font-family:"Pretendard","Pretendard Variable",-apple-system,"Malgun Gothic",sans-serif;font-size:12.5px}
+.top{position:sticky;top:0;z-index:20;background:var(--navy);box-shadow:0 2px 6px rgba(0,0,0,.15)}
+.bar1{display:flex;align-items:center;gap:16px;padding:8px 20px 0;color:#fff}
+.bar1 h1{margin:0;font-size:15px;font-weight:700;white-space:nowrap}
+.bar1 .note{font-size:11px;color:#B9D3DD}
+.bar1 .r{margin-left:auto;display:flex;gap:8px}
+.bar1 button{border:1px solid #5E8FA3;background:transparent;color:#E6F1F5;border-radius:14px;padding:4px 12px;font:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap}
+.bar1 button:hover{background:#0E5373}
+.tabs{display:flex;gap:2px;padding:8px 20px 0}
+.tab{border:0;background:#0E5373;color:#CFE3EA;padding:8px 14px;border-radius:6px 6px 0 0;font:inherit;cursor:pointer}
+.tab:hover{background:#176A8F;color:#fff}
+.tab.on{background:#F5F7F8;color:var(--navy);font-weight:700}
+.snav{display:flex;flex-wrap:wrap;gap:6px;padding:8px 20px;border-bottom:1px solid var(--line)}
+.snav button{font:inherit;font-size:11.5px;color:var(--navy);background:#fff;border:1px solid var(--line);border-radius:14px;padding:4px 10px;cursor:pointer}
+.snav button:hover,.snav button.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+main{padding:12px 20px 60px;max-width:1240px}
+.sheet{display:none}.sheet.on{display:block}
+.card{background:#fff;border:1px solid #E8ECEF;border-radius:10px;box-shadow:0 1px 3px rgba(16,40,60,.06);margin-bottom:12px;overflow-x:auto}
+.kpis{display:flex;gap:12px;flex-wrap:wrap;padding:12px 16px}
+.kpi{background:#F5F8FA;border:1px solid var(--line);border-top-color:#C3D0D7;padding:6px 14px 8px;min-width:130px;text-align:center}
+.kpi span{display:block;color:var(--ink2);font-size:11.5px;font-weight:700}.kpi b{font-size:19px;color:#1B2A4A}
+summary{cursor:pointer;padding:10px 14px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"▸";color:var(--navy);font-size:15px;line-height:1}
+details[open]>summary::before{content:"▾"}
+details[open]>summary{background:#E4EEF3;border-bottom:2px solid var(--navy)}
+summary:hover{background:#F2F6F8}
+summary b{color:var(--navy)}
+code{font-family:inherit;color:var(--ink2)}
+.st{margin-left:auto;border-radius:12px;padding:2px 10px;font-size:11.5px;background:#EEF1F3;color:var(--ink2)}
+.st.on{background:#DCEAF1;color:var(--navy);font-weight:700}
+.st.bad{background:#FBEAEA;color:#C0504D;font-weight:700}
+.b{padding:8px 16px 16px;line-height:1.55}
+a{color:#0B6E8A;text-decoration:none}a:hover{text-decoration:underline}
+.b table,.ap{border-collapse:collapse;border:0}
+.b td,.b th,.ap td,.ap th{border:1px solid var(--line);padding:6px 9px;text-align:left;vertical-align:top}
+.b th,.ap th{background:#1B2A4A;color:#fff;font-weight:700}
+.b tr[style]{background:none !important}
+.b img{border:1px solid var(--line) !important;border-radius:4px;max-width:100%}
+.ap{width:100%;font-variant-numeric:tabular-nums}.ap td{vertical-align:middle}
+.ap tr:hover td{background:#F7F9FA}.ap tr.no td{color:#8A9599;background:#F7F8F9}
+.txt{color:var(--ink2);padding:0 2px 8px;margin:0}
+"""
+_HISTORY_JS = """
+const all=(q,f)=>document.querySelectorAll(q).forEach(f);
+all('.tab',t=>t.onclick=()=>{all('.tab',x=>x.classList.toggle('on',x===t));all('.sheet',x=>x.classList.toggle('on',x.id===t.dataset.t))});
+all('.snav button',c=>c.onclick=()=>{all('.snav button',x=>x.classList.toggle('on',x===c));
+  all('[data-site]',x=>x.style.display=(!c.dataset.s||x.dataset.site===c.dataset.s)?'':'none')});
+document.getElementById('op').onclick=()=>all('details',d=>d.open=true);
+document.getElementById('cl').onclick=()=>all('details',d=>d.open=false);
+"""
+
+
+def _state_class(kinds: list[str]) -> str:
+    """빨강은 페이지 자체가 이상할 때만. 일부 컴포넌트의 변화는 사실 기록이라 남색."""
+    return " bad" if any(k in ("열기 실패", "대부분 사라짐") for k in kinds) else (" on" if kinds else "")
+
+
+def _appendix_rows() -> list[dict]:
+    """확인 대상 site, URL 과 마지막 확인 결과 (_history.csv 의 마지막 실행)."""
+    import csv
+    last: dict[str, dict] = {}
+    p = OUTPUT_DIR / HISTORY_CSV
+    if p.exists():
+        with p.open(encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                cur = last.get(r["url"])
+                if cur and cur["run_at"] == r["run_at"]:
+                    cur["kinds"].append(r["kind"])
+                else:
+                    last[r["url"]] = {"run_at": r["run_at"], "n": r["components"], "kinds": [r["kind"]]}
+    base = _load_json(BASELINE_JSON)
+    extra = {u for _, u in EXTRA_URLS}
+    rows = [{"site": s, "url": u, "group": EXTRA_LABEL if u in extra else TARGET_LABEL,
+             "since": base.get(u, {}).get("since", ""), **last.get(u, {"run_at": "", "n": "", "kinds": []})}
+            for s, u in load_targets(None)]
+    have = {r["site"] for r in rows}
+    rows += [{"site": s, "url": "", "group": TARGET_LABEL, "since": "", "run_at": "", "n": "", "kinds": []}
+             for s in TARGET_SITES if s not in have]
+    return sorted(rows, key=lambda r: (r["group"] != TARGET_LABEL, not r["url"], r["site"], r["url"]))
+
+
+def _next_history_path() -> tuple[Path, str]:
+    """history_<태그>_<YYMMDD>_vN.html. N 은 그날 만든 순서 (날마다 v1 부터)."""
+    d = OUTPUT_DIR / HISTORY_SUBDIR
+    d.mkdir(parents=True, exist_ok=True)
+    head = f"history_{CAMPAIGN_TAG}_{datetime.now():%y%m%d}_v"
+    n = 1 + max([int(m.group(1)) for f in d.glob(head + "*.html") if (m := re.search(r"_v(\d+)$", f.stem))], default=0)
+    return d / f"{head}{n}.html", f"v{n}"
+
+
+def build_history_html(path: Path | None = None) -> Path | None:
+    """기록 전체(건별로 접고 펼침, 최신이 위)와 확인 대상 URL 목록을 HTML 하나로 만든다. path 를 주면 버전 없이 거기에 쓴다."""
+    import html as _h
+    esc = _h.escape
+    events = sorted(_load_events(), key=lambda e: e["start"], reverse=True)
+    targets = _appendix_rows()
+    left, items = HISTORY_MAX_MB * 1024 * 1024, []
+    for i, e in enumerate(events):
+        body = e["html"]
+        if len(body) > left:
+            body = re.sub(r"<img [^>]*>", '<span style="color:#999">(이미지 생략 - 파일 크기 제한)</span>', body)
+        left -= len(body)
+        state = f'{e["how"]} {e["end"]}' if e["end"] and e["end"] != e["start"] else (e["how"] or _STILL_LABEL.get(e["kind"], f'현재도 {e["kind"]}'))
+        many = len(e["urls"]) > 1
+        items.append(f'<details class="card" data-site="{esc(e["site"])}"{" open" if i == 0 else ""}><summary>'
+                     f'<b>{esc(e["start"])}</b><b>{esc(e["site"].upper())}</b><span>{esc(e["kind"])}</span>'
+                     f'<code>{esc(e["type"])}</code>' + (f'<span>{len(e["urls"])}개 페이지</span>' if many else "")
+                     + f'<span class="st{"" if e["end"] else _state_class([e["kind"]])}">{esc(state)}</span></summary>'
+                     f'<div class="b"><p>{esc(e["detail"])}</p>'
+                     + ("" if many and PAGE_GRID_MARK in body else f"<p>{_pages_html(e)}</p>") + f"{body}</div></details>")
+    ap = []
+    for r in targets:
+        bad = [k for k in r["kinds"] if k != "정상"]
+        # 페이지가 아니라 그 안의 컴포넌트 이야기임이 보이게 적는다
+        state = ", ".join(k if k in ("열기 실패", "대부분 사라짐") else f"컴포넌트 {bad.count(k)}개 {k}"
+                          for k in dict.fromkeys(bad)) if bad else ("정상" if r["kinds"] else ("URL 없음" if not r["url"] else "확인 전"))
+        ap.append(f'<tr data-site="{esc(r["site"])}"{"" if r["url"] else " class=no"}><td>{esc(r["group"])}</td><td><b>{esc(r["site"].upper())}</b></td>'
+                  + (f'<td><a href="{esc(r["url"])}">{esc(r["url"])}</a></td>' if r["url"] else "<td>일정 워크북에 URL 없음</td>")
+                  + f'<td>{esc(r["since"])}</td><td>{esc(r["run_at"])}</td><td>{esc(str(r["n"]))}</td>'
+                  f'<td><span class="st{_state_class(bad)}" style="margin:0">{esc(state)}</span></td></tr>')
+    n_url = sum(bool(r["url"]) for r in targets)
+    n_site = len({r["site"] for r in targets if r["url"]})
+    n_void = sum(e["kind"] == VOID_KIND for e in events)
+    kpi = [("기록", f"{len(events) - n_void}건" + (f" (오탐 {n_void})" if n_void else "")), ("현재도 없거나 비어 있음", f"{sum(not e['end'] for e in events)}건"),
+           ("클릭 데이터 끊김", f"{sum('클릭 데이터 끊김)' in e['detail'] for e in events)}건"),
+           ("확인 대상", f"{n_site}개 site, {n_url}개 URL")]
+    sites = sorted({e["site"] for e in events} | {r["site"] for r in targets})
+    title = f"{CAMPAIGN_TAG} 컴포넌트 변화 기록"
+    p, ver = (path, "미리보기") if path else _next_history_path()
+    p.write_text(
+        f'<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>{esc(title)} {datetime.now():%y%m%d} {ver}</title><style>{_HISTORY_CSS}</style></head><body>'
+        f'<div class="top"><div class="bar1"><h1>{esc(title)}</h1><span class="note"><b>{datetime.now():%Y-%m-%d} {ver}</b>, {datetime.now():%H:%M} 생성</span>'
+        '<span class="r"><button id="op">모두 펼치기</button><button id="cl">모두 접기</button></span></div>'
+        '<div class="tabs"><button class="tab on" data-t="his">HISTORY</button><button class="tab" data-t="apx">APPENDIX</button></div></div>'
+        '<div class="snav"><button class="on" data-s="">전체</button>'
+        + "".join(f'<button data-s="{esc(s)}">{esc(s.upper())}</button>' for s in sites) + '</div><main><div class="sheet on" id="his">'
+        '<div class="card kpis">' + "".join(f'<div class="kpi"><span>{a}</span><b>{b}</b></div>' for a, b in kpi) + '</div>'
+        '<p class="txt">시각 = 처음 확인된 실행 시각. 실제 변경은 그 직전 실행과의 사이</p>' + "".join(items)
+        + '</div><div class="sheet" id="apx"><p class="txt">확인 대상 site, URL 과 마지막 확인 결과. "컴포넌트 N개 비어 있음, 사라짐" = 페이지는 열리고 그 안의 일부 영역만 바뀐 상태. 페이지가 안 열리면 "열기 실패"</p>'
+        '<div class="card"><table class="ap"><tr><th>구분</th><th>Site</th><th>URL</th><th>기준 저장</th><th>마지막 확인</th><th>컴포넌트 수</th><th>상태</th></tr>'
+        + "".join(ap) + f"</table></div></div></main><script>{_HISTORY_JS}</script></body></html>", encoding="utf-8")
+    return p
 
 
 def send_mail(new: list[dict], recovered: list[dict], subject_tag: str = "") -> bool:
@@ -807,8 +1161,11 @@ def send_mail(new: list[dict], recovered: list[dict], subject_tag: str = "") -> 
         sites = sorted({r["site"] for r in new + recovered})
         g_new, g_rec = _group_rows(new), _group_rows(recovered)
         head = []
-        if new:
-            head.append(f"새 문제 {len(g_new)}")
+        n_grow = sum(g["kind"] in _GROW_KINDS for g in g_new)
+        if len(g_new) > n_grow:
+            head.append(f"새 문제 {len(g_new) - n_grow}")
+        if n_grow:
+            head.append(f"새로 생김/커짐 {n_grow}")
         if recovered:
             head.append(f"복구 {len(g_rec)}")
         # 묶인 건은 첫 페이지 캡처 1장만 첨부한다
@@ -824,6 +1181,13 @@ def send_mail(new: list[dict], recovered: list[dict], subject_tag: str = "") -> 
         for cid, path in images:
             inline = mail.Attachments.Add(str(path))
             inline.PropertyAccessor.SetProperty(_MAPI_ATTACH_CONTENT_ID, cid)
+        if MAIL_ATTACH_HISTORY:
+            try:
+                hp = build_history_html()
+                if hp:
+                    mail.Attachments.Add(str(hp))
+            except Exception as e:          # 기록 첨부가 안 돼도 알림은 보낸다
+                logger.warning("⚠️ 기록 HTML 첨부 실패: %s", e)
         if MAIL_ATTACH_SHOTS:
             for s in shots:
                 if s.exists():
@@ -986,7 +1350,8 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
             row = {"site": r["site"], "url": url, **it, "page_shot": str(r["shot"]) if r["shot"] else ""}
             open_keys[k] = row
             (still if k in alerts else new).append(row)
-            hist.append([run_at, r["site"], url, str(len(r["now"] or [])), it["kind"], it["type"], str(it["n"]), it["detail"]])
+            hist.append([run_at, r["site"], url, str(len(r["now"] or [])), it["kind"], it["type"], str(it["n"]),
+                         ". ".join(x for x in (it["detail"], _shift_text(it.get("shift") or [])) if x)])
         if not r["issues"]:
             hist.append([run_at, r["site"], url, str(len(r["now"] or [])), "정상", "", "", ""])
     target_urls = {u for _, u in targets}
@@ -995,6 +1360,11 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
     alerts = {k: v for k, v in alerts.items() if v.get("url") not in rebased}
     recovered = [v for k, v in alerts.items() if k not in open_keys and v.get("url") in target_urls]
 
+    _append_history(hist)               # 메일에 붙는 기록 HTML 이 이번 결과까지 읽도록 먼저 쓴다
+    try:
+        _update_events(run_at, new, open_keys, {r["url"] for r in results}, rebased)
+    except Exception as e:
+        logger.warning("⚠️ 기록 갱신 실패: %s", e)
     sent = False
     if mail and MAIL_ON_ISSUE and (new or recovered):
         sent = send_mail(new, recovered, "[재발송]" if resend else "")
@@ -1005,11 +1375,12 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
         # 보낸 것만 '알림 완료' 로 남긴다. 메일이 실패하면 다음 실행 때 다시 보낸다
         alerts = {k: v for k, v in alerts.items() if k in open_keys or v.get("url") not in target_urls}
         for row in new:
+            if row["kind"] in _GROW_KINDS:
+                continue            # 바로 기준에 들어가므로 남기면 다음 실행에 '복구됨' 이 된다
             alerts[issue_key(row["url"], row)] = {**row, "first_seen": run_at}
     _save_json(BASELINE_JSON, baseline)
     _prune_baseline_shots(baseline)
     _save_json(ALERT_STATE_JSON, alerts)
-    _append_history(hist)
     logger.info("✅ 완료: 페이지 %d · 새 문제 %d · 계속 %d · 복구 %d%s", len(results), len(new), len(still),
                 len(recovered), " · 메일 보냄" if sent else "")
     return 0
