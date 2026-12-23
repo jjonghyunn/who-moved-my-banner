@@ -1,7 +1,7 @@
 # who_moved_my_banner.py
-# 2026-12-15  Jonghyun Park w/ Claude  - v1.3: 쿠키 창이 늦게 떠도 닫고(남으면 숨김) 찍는다, 사라진 컴포넌트를 순번 대신 문구로 짚는다,
-#                                        같은 site 여러 페이지에서 같은 컴포넌트가 사라지면 메일에 한 건으로 묶는다
-# 2026-12-10  Jonghyun Park w/ Claude  - v1.2: EXTRA_URLS 는 TARGET_SITES 밖 site 라도 본다 (전에는 걸러져 빠졌다)
+# 2026-12-23  Jonghyun Park w/ Claude  - v1.5: 사라졌거나 비어 버린 컴포넌트 안에 있던 클릭 요소의 link name 과 콜 값(v26, v25, p11, v33 …)을 메일에 적는다,
+#                                        '비어 있음' 을 알린 뒤 기준이 빈 상태로 덮여 다음 실행에 '복구됨' 이 잘못 나가던 문제 수정
+# 2026-12-23  Jonghyun Park w/ Claude  - v1.4: 이미 알린 '계속 문제' 는 메일에 적지 않는다 (새 문제와 복구만. 계속 건수는 로그와 _history.csv 에만)
 # (이전 버전 이력은 git history / GitHub Releases 참조 - 헤더에는 최근 2개 항목만 남긴다)
 r"""
 who_moved_my_banner - 캠페인 페이지의 컴포넌트가 조용히 사라지거나 비어 버리면 알린다.
@@ -23,13 +23,16 @@ who_moved_my_banner - 캠페인 페이지의 컴포넌트가 조용히 사라지
      - 열기 실패: 페이지가 안 열리거나 컴포넌트를 하나도 못 찾았다
      - 제품, 문구, 이미지가 바뀌는 건 비교하지 않는다
      - 문제가 보이면 페이지를 한 번 더 열어 두 번 다 보일 때만 문제로 친다 (레이지 로딩 오탐 방지)
-  5) 새 문제가 있으면 메일 1통 (받는 사람 MAIL_TO, 비우면 나에게만). 같은 문제는 다시 안 보내고, 복구되면 다음 메일에 같이 적는다
+  5) 새 문제가 있으면 메일 1통 (받는 사람 MAIL_TO, 비우면 나에게만). 같은 문제는 다시 안 보내고 (다른 메일에도 적지 않는다), 복구되면 다음 메일에 같이 적는다
      - 같은 site 의 여러 페이지에서 같은 컴포넌트(같은 문구)가 같은 상태면 한 건으로 묶고 페이지 목록을 붙인다
      - 문제 페이지는 전체 캡처를 남겨 메일에 첨부한다 (묶인 건은 첫 페이지 1장)
      - 쿠키 동의 창은 뜰 때까지 COOKIE_WAIT_MS 기다려 닫고, 그래도 남으면 캡처 전에 COOKIE_HIDE_CSS 로 숨긴다
      - 본문에 기준 때 컴포넌트 캡처와 지금 캡처를 나란히 넣는다 (사라짐은 기준 캡처만)
        기준 캡처는 기준을 잡을 때 컴포넌트마다 한 번 찍어 output/baseline_shots 에 둔다
-  6) 기준 갱신: 개수가 늘어난 종류는 새 상태를 기준으로 받아들인다. 줄어든 종류는 기준을 그대로 둔다
+     - 그 컴포넌트에 있던 클릭 요소의 link name 과 콜 값을 표로 적는다. link name 은 페이지 태깅 속성(an-tr|an-ca|an-ac|an-la, 또는
+       data-omni-type|data-omni)이고, 값이 어느 변수(v26, v25, p11, v33 …)로 가는지는 태깅 종류마다 한 번 실제 콜로 재어 TAG_SLOTS_JSON 에 둔다
+       잴 때는 같은 태깅만 붙인 임시 링크를 누르고(실제 버튼의 이동, 장바구니 동작 없음) 그동안의 추적 요청은 막아 수집 서버로 보내지 않는다
+  6) 기준 갱신: 개수가 늘어난 종류는 새 상태를 기준으로 받아들인다. 줄어든 종류와 비어 버린 컴포넌트는 기준을 그대로 둔다
 
 실행:
   python who_moved_my_banner.py                 # 전체 확인 + 메일
@@ -95,6 +98,22 @@ COMP_SHOT_TIMEOUT_MS: int = 15_000
 COMPARE_IMAGE_WIDTH: int = 420          # 메일 본문 비교 이미지 폭 (px)
 COMPARE_MAX_GONE_SHOTS: int = 3         # 사라짐 1건당 보여줄 기준 캡처 수
 
+# ─── 클릭 태깅 (link name, 콜 값) ─────────────────────────────────
+CLICK_INFO: bool = True                 # 사라진 / 비어 버린 컴포넌트의 클릭 요소 정보를 메일에 적는다
+CLICK_MAX_PER_COMP: int = 80            # 컴포넌트마다 기준에 남길 클릭 요소 수
+CLICK_MAX_IN_MAIL: int = 15             # 메일 1건에 적을 클릭 요소 수 (넘으면 '외 N개')
+SLOT_MEASURE_MAX: int = 30              # 한 페이지에서 한 번에 잴 새 태깅 종류 수 (나머지는 다음 실행 때)
+SLOT_CALL_WAIT_MS: int = 2_500          # 콜 1개를 기다리는 상한
+SLOT_MAX_TRIES: int = 2                 # 콜이 안 나오는 태깅은 이만큼 재고 그만둔다
+# 수집 콜 URL (AEP Web SDK, 옛 AppMeasurement)
+BEACON_URL_RE: str = r"/ee/.*/(collect|interact)|/b/ss/"
+# 재는 동안 막을 다른 추적 요청 (전부 막으면 AA 콜도 안 나온다)
+TRACKER_URL_RE: str = r"/g/collect|event-tracking|doubleclick|google-analytics|analytics\.|/pixel|snapchat|facebook|fwpixel"
+# 값 위치에서 뺄 변수 (페이지 이름, URL 이라 라벨과 겹쳐 보일 뿐이다)
+SLOT_SKIP_VARS: list[str] = ["v40", "v92", "v96"]
+# 임시 링크로는 콜이 안 나와 실제 요소를 마우스로 눌러 재는 an-ca (페이지 안 이동 href="#…" 인 것만 누른다)
+SLOT_REAL_CLICK_CA: list[str] = ["navigation"]
+
 # ─── 브라우저 ──────────────────────────────────────────────────────
 MAX_WORKERS: int = 3
 BROWSER_HEADLESS: bool = True
@@ -122,6 +141,7 @@ OUTPUT_DIR: Path = SCRIPT_DIR / "output"
 BASELINE_JSON: str = "_baseline.json"
 ALERT_STATE_JSON: str = "_alert_state.json"
 HISTORY_CSV: str = "_history.csv"
+TAG_SLOTS_JSON: str = "_tag_slots.json"  # 태깅 종류별 콜 값 위치 실측
 RUN_LOG: str = "_run_latest.log"
 SHOT_SUBDIR: str = "shots"
 BASELINE_SHOT_SUBDIR: str = "baseline_shots"
@@ -193,6 +213,21 @@ _COMPONENTS_JS = r"""
     img: (() => { const m = el.querySelector('img');
                   const s = m ? (m.currentSrc || m.src || '') : '';
                   return s.split('?')[0].split('/').pop().slice(0, 80); })(),
+    clicks: (() => {
+      const out = [], seen = new Set();
+      for (const e of el.querySelectorAll('a, button')) {
+        const g = k => (e.getAttribute(k) || '').trim();
+        const t = g('an-tr') ? {tr: g('an-tr'), ca: g('an-ca'), ac: g('an-ac'), la: g('an-la')}
+                : g('data-omni') ? {tr: g('data-omni-type'), ca: '', ac: '', la: g('data-omni'), omni: 1}
+                : {tr: '', ca: '', ac: '', la: ''};
+        t.text = ((e.innerText || '').trim() || g('aria-label') || g('title')).replace(/\s+/g, ' ').slice(0, 60);
+        const k = [t.tr, t.ca, t.ac, t.la, t.tr ? '' : t.text].join('|');
+        if ((!t.la && !t.text) || seen.has(k)) continue;
+        seen.add(k); out.push(t);
+        if (out.length >= cfg.maxClicks) break;
+      }
+      return out;
+    })(),
   }));
 }
 """
@@ -275,8 +310,148 @@ def _accept_cookies(page, wait_ms: int) -> bool:
         return False
 
 
+# 태깅 속성만 옮긴 임시 링크를 눌러 콜을 낸다. class, href 를 안 옮기므로 버튼 본래 동작은 일어나지 않는다
+_CLICK_TAG_JS = r"""
+(t) => {
+  const a = document.createElement('a');
+  const set = t.omni ? {'data-omni-type': t.tr, 'data-omni': t.la} : {'an-tr': t.tr, 'an-ca': t.ca, 'an-ac': t.ac, 'an-la': t.la};
+  for (const [k, v] of Object.entries(set)) a.setAttribute(k, v);
+  a.addEventListener('click', e => e.preventDefault());     // href 를 주면 이동 처리로 evaluate 가 끝나지 않는다
+  a.textContent = t.text || 'link';
+  a.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647';
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => a.remove(), 1500);
+}
+"""
+
+
+# 페이지 안 이동(#) 링크 중 화면에 보이는 그 요소
+_FIND_REAL_JS = r"""
+(t) => [...document.querySelectorAll('a[an-tr][href^="#"]')].find(x =>
+  x.getAttribute('an-tr') === t.tr && x.getAttribute('an-la') === t.la && x.offsetWidth > 0) || null
+"""
+
+
+def _slot_key(site: str, t: dict) -> str:
+    return "|".join([site, t["tr"], t["ca"], re.sub(r"\d+$", "", t["ac"])])     # product list1, 2 … 는 한 종류
+
+
+def _norm(v: str) -> str:
+    return re.sub(r"[\W_]+", " ", str(v).lower()).strip()
+
+
+def _parse_beacon(body: str, url: str) -> list[tuple[str, dict[str, str], list[str]]]:
+    """수집 콜 → [(link name, {변수: 값}, [이벤트])]. 변수 이름은 v26, p11 처럼 줄인다."""
+    out = []
+    try:
+        events = json.loads(body).get("events") or []
+    except Exception:
+        from urllib.parse import parse_qsl, urlsplit
+        q = dict(parse_qsl(urlsplit(url).query) + parse_qsl(body))
+        if q.get("pev2"):
+            var = {("p" + k[1:] if k[0] == "c" else k): v for k, v in q.items() if re.fullmatch(r"[vc]\d+", k)}
+            out.append((q["pev2"], var, [e.split("=")[0].replace("event", "e") for e in q.get("events", "").split(",") if e]))
+        return out
+    for ev in events:
+        x = ev.get("xdm") or {}
+        name = ((x.get("web") or {}).get("webInteraction") or {}).get("name") or ""
+        an = (x.get("_experience") or {}).get("analytics") or {}
+        cd = an.get("customDimensions") or {}
+        var = {p + k[len(g) - 1:]: str(v) for g, p in (("eVars", "v"), ("props", "p"))
+               for k, v in (cd.get(g) or {}).items() if v not in (None, "")}
+        evs = [k.replace("event", "e") for k in an.get("event1to100") or {}]     # 101 이상은 페이지 속도 등
+        if name:
+            out.append((name, var, evs))
+    return out
+
+
+def _measure_slots(ctx, page, comps: list[dict], site: str, slots: dict) -> None:
+    """처음 보는 태깅 종류마다 콜을 한 번 내 보고, 라벨(an-la)이 어느 변수로 가는지 slots 에 적는다."""
+    todo: dict[str, dict] = {}
+    for c in comps:
+        for t in c.get("clicks") or []:
+            k = _slot_key(site, t)
+            old = slots.get(k)
+            if t["la"] and k not in todo and (old is None or ("name" not in old and old.get("tries", 0) < SLOT_MAX_TRIES)):
+                todo[k] = t
+    if not todo:
+        return
+    calls: list[tuple[str, dict, list]] = []
+    rx = re.compile(BEACON_URL_RE)
+
+    def same(v: str, want: str) -> bool:
+        """콜 값이 라벨과 같거나, 한쪽이 다른 쪽을 포함한다 (상품 클릭은 뒤에 위치 등이 더 붙는다)."""
+        v = _norm(v)
+        return v == want or (min(len(v), len(want)) >= 12 and (want in v or v in want))
+
+    def block(route):
+        req = route.request
+        try:
+            if rx.search(req.url):
+                calls.extend(_parse_beacon(req.post_data or "", req.url))
+        finally:
+            route.abort()
+
+    ctx.route(re.compile(f"{BEACON_URL_RE}|{TRACKER_URL_RE}"), block)
+    page.wait_for_timeout(1_500)            # 그전에 쌓인 콜(스크롤 등)을 흘려보낸다
+    for k, t in list(todo.items())[:SLOT_MEASURE_MAX]:
+        calls.clear()
+        if t["ca"] in SLOT_REAL_CLICK_CA:
+            el = page.evaluate_handle(_FIND_REAL_JS, t).as_element()
+            try:
+                if el:
+                    el.click(timeout=SLOT_CALL_WAIT_MS)
+            except Exception:
+                pass                        # 가려져 못 누르면 못 잰 것으로 둔다
+        else:
+            page.evaluate(_CLICK_TAG_JS, t)
+        want, hit = _norm(t["la"]), None
+        for _ in range(SLOT_CALL_WAIT_MS // 100):
+            page.wait_for_timeout(100)
+            hit = next((c for c in calls if want in _norm(c[0]) or any(same(v, want) for v in c[1].values())), None)
+            if hit:
+                break
+        if not hit:
+            slots[k] = {"tries": (slots.get(k) or {}).get("tries", 0) + 1}
+            continue
+        name, var, evs = hit
+        slots[k] = {"name": name, "la": t["la"], "ac": t["ac"],
+                    "vars": {v: x for v, x in var.items() if v not in SLOT_SKIP_VARS and same(x, want)},
+                    "events": evs, "at": f"{datetime.now():%Y-%m-%d}"}
+    ctx.unroute_all(behavior="ignoreErrors")
+    logger.info("🔎 콜 값 재기 %s: 새 태깅 %d종 중 %d종 확인", site, len(todo), sum("name" in slots.get(k, {}) for k in todo))
+
+
+def _call_info(site: str, t: dict, slots: dict) -> tuple[str, str, str]:
+    """클릭 요소 → (link name, 콜 값, 비고). 이 site 에서 못 쟀으면 같은 태깅을 잰 다른 site 것을 쓴다."""
+    base = "|".join(x for x in (t["tr"], t["ca"], t["ac"], t["la"]) if x)
+    if not base:
+        return "", "", "태깅 속성 없음"
+    s, note = slots.get(_slot_key(site, t)) or {}, ""
+    if "name" not in s:
+        tail = _slot_key("", t)
+        k = next((k for k, v in slots.items() if "name" in v and k[k.index("|"):] == tail), None)
+        if not k:
+            return base, "", "콜 값 미확인"
+        s, note = slots[k], f"콜 값은 {k.split('|')[0]} 에서 같은 태깅으로 확인"
+    # 잰 link name 뒤에 붙는 'e26,|v1,v2,…,v26,' 꼬리는 태깅 종류가 같으면 같다
+    m = re.search(r"\|((?:e\d+,)*\|(?:[vp]\d+,)+)\s*$", s["name"])
+    # 라벨이 link name 에 안 들어가는 태깅(data-omni)은 잰 link name 그대로
+    name = base + ("|" + m.group(1) if m else "") if _norm(s["la"]) in _norm(s["name"]) else s["name"]
+    # 상품 클릭은 라벨 앞에 'product list1:' 같은 말이 붙으므로, 잰 값에서 라벨과 an-ac 만 바꿔 쓴다
+    def fill(x: str) -> str:
+        if s["la"] not in x:
+            return t["la"]
+        x = x.replace(s["la"], t["la"])
+        return x.replace(s["ac"], t["ac"]) if s["ac"] else x
+    val = " / ".join(f"{v} = {fill(x)}" for v, x in s["vars"].items()) or "라벨이 들어간 변수 없음"
+    return name, val + (f" ({', '.join(s['events'])})" if s["events"] else ""), note
+
+
 def _open_and_read(browser, url: str, shot: Path | None = None,
-                   comp_dir: Path | None = None, comp_prefix: str = "") -> list[dict]:
+                   comp_dir: Path | None = None, comp_prefix: str = "",
+                   site: str = "", slots: dict | None = None) -> list[dict]:
     kwargs = {"locale": BROWSER_LOCALE, "viewport": BROWSER_VIEWPORT}
     if BROWSER_USER_AGENT:
         kwargs["user_agent"] = BROWSER_USER_AGENT
@@ -299,12 +474,17 @@ def _open_and_read(browser, url: str, shot: Path | None = None,
             except Exception:
                 pass
         comps = page.evaluate(_COMPONENTS_JS, {"ignore": IGNORE_TYPES, "minH": MIN_COMPONENT_HEIGHT,
-                                               "attr": _COMP_ATTR})
+                                               "attr": _COMP_ATTR, "maxClicks": CLICK_MAX_PER_COMP})
         if comp_dir is not None and COMP_SHOTS:
             _capture_components(page, comps, comp_dir, comp_prefix)
         if shot is not None:
             shot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(shot), full_page=True, type="jpeg", quality=SHOT_JPEG_QUALITY)
+        if CLICK_INFO and slots is not None:
+            try:                        # 맨 마지막에 한다 (이 뒤로는 추적 요청이 막힌다)
+                _measure_slots(ctx, page, comps, site, slots)
+            except Exception as e:
+                logger.warning("⚠️ 콜 값 재기 실패 %s: %s", url, str(e).splitlines()[0][:150])
         return comps
     finally:
         ctx.close()
@@ -332,19 +512,34 @@ def compare(base: list[dict], now: list[dict]) -> list[dict]:
                            "detail": f"{len(bl)}개 → {len(nl)}개. 사라진 것: "
                                      + " / ".join(_label(g)[:50] for g in gone[:3]),
                            "sig": " / ".join(_sig(g) for g in gone),
+                           "clicks": [t for g in gone for t in g["clicks"]] if all("clicks" in g for g in gone) else None,
                            "base_shots": [g["shot"] for g in gone[:COMPARE_MAX_GONE_SHOTS] if g.get("shot")],
                            "now_shot": ""})
         for b, n, i in pairs:
-            empty_items = (b["imgs"] + b["links"]) > 0 and (n["imgs"] + n["links"]) == 0
-            shrunk = b["h"] >= EMPTY_MIN_BASE_HEIGHT and n["h"] < b["h"] * EMPTY_HEIGHT_RATIO
-            if empty_items or shrunk:
+            if _went_empty(b, n):
+                empty_items = (b["imgs"] + b["links"]) > 0 and (n["imgs"] + n["links"]) == 0
                 why = "이미지·링크 0개" if empty_items else f"높이 {b['h']} → {n['h']}px"
                 issues.append({"kind": "비어 있음", "type": t, "n": i,
                                "detail": f"{i}번째, {why}. 기준 때 내용: {_label(b)[:60]}",
                                "sig": _sig(b),
+                               "clicks": _lost_clicks(b, n),
                                "base_shots": [b["shot"]] if b.get("shot") else [],
                                "now_shot": n.get("shot") or ""})
     return issues
+
+
+def _went_empty(b: dict, n: dict) -> bool:
+    return ((b["imgs"] + b["links"]) > 0 and (n["imgs"] + n["links"]) == 0) or (
+        b["h"] >= EMPTY_MIN_BASE_HEIGHT and n["h"] < b["h"] * EMPTY_HEIGHT_RATIO)
+
+
+def _lost_clicks(b: dict, n: dict) -> list[dict] | None:
+    """기준에 있던 클릭 요소 중 지금 없는 것. 기준에 기록이 없으면(v1.5 전에 잡힌 기준) None."""
+    if "clicks" not in b:
+        return None
+    key = lambda t: (t["tr"], t["la"], "" if t["la"] else t["text"])
+    have = {key(t) for t in n.get("clicks") or []}
+    return [t for t in b["clicks"] if key(t) not in have]
 
 
 def _sig(c: dict) -> str:
@@ -403,7 +598,9 @@ def merge_baseline(base: list[dict], now: list[dict]) -> list[dict]:
         for b, n, _ in _match(by_b.get(t, []), by_n[t])[0]:
             if b.get("shot") or ("shot" in b and "shot" not in n):
                 n["shot"] = b["shot"]
-    out = [c for c in now if c["type"] in keep_now]
+    # 비어 버린 것은 비기 전 기준을 남긴다. 빈 상태를 기준으로 받으면 다음 실행에 '복구됨' 으로 잘못 나간다
+    held = {id(n): b for t in keep_now for b, n, _ in _match(by_b.get(t, []), by_n[t])[0] if _went_empty(b, n)}
+    out = [held.get(id(c), c) for c in now if c["type"] in keep_now]
     out += [c for t, bl in by_b.items() if t not in keep_now for c in bl]
     return out
 
@@ -531,7 +728,7 @@ def _compare_html(rows: list[dict], images: list[tuple[str, Path]]) -> str:
         images.append((cid, p))
         return f'<img src="cid:{cid}" width="{COMPARE_IMAGE_WIDTH}" style="border:1px solid #ccc">'
 
-    out = []
+    out, slots = [], _load_json(TAG_SLOTS_JSON)
     for r in rows:
         base_imgs = "<br>".join(x for x in (img(s) for s in r.get("base_shots") or []) if x)
         now_img = img(r.get("now_shot") or "")
@@ -544,13 +741,37 @@ def _compare_html(rows: list[dict], images: list[tuple[str, Path]]) -> str:
                    f'<code>{esc(r["type"])}</code><br>{_pages_html(r)}</p>'
                    '<table style="border-collapse:collapse;font-size:9pt" border="1" cellpadding="4">'
                    '<tr style="background:#eee"><th>기준</th><th>지금</th></tr>'
-                   f'<tr><td valign="top">{left}</td><td valign="top">{right}</td></tr></table>')
+                   f'<tr><td valign="top">{left}</td><td valign="top">{right}</td></tr></table>'
+                   + _clicks_html(r, slots))
     if not out:
         return ""
     return '<p style="margin-top:18px"><b>기준 / 지금 비교</b></p>' + "".join(out)
 
 
-def _mail_html(new: list[dict], still: list[dict], recovered: list[dict],
+def _clicks_html(r: dict, slots: dict) -> str:
+    """사라진 클릭 요소의 link name 과 콜 값 표."""
+    import html as _h
+    esc = _h.escape
+    if not CLICK_INFO or r["kind"] not in ("사라짐", "비어 있음") or "clicks" not in r:
+        return ""
+    if r["clicks"] is None:
+        return '<p style="margin:4px 0;color:#666;font-size:9pt">없어진 클릭 요소: 기준에 기록 없음 (v1.5 전에 잡힌 기준)</p>'
+    if not r["clicks"]:
+        return '<p style="margin:4px 0;color:#666;font-size:9pt">없어진 클릭 요소: 없음</p>'
+    out = [f'<p style="margin:6px 0 2px;font-size:9pt"><b>없어진 클릭 요소 {len(r["clicks"])}개</b></p>'
+           '<table style="border-collapse:collapse;font-size:9pt" border="1" cellpadding="4">'
+           '<tr style="background:#eee"><th>버튼</th><th>link name</th><th>콜 값</th></tr>']
+    for t in r["clicks"][:CLICK_MAX_IN_MAIL]:
+        name, val, note = _call_info(r["site"], t, slots)
+        cell = "<br>".join(x for x in (esc(val), f'<span style="color:#888">{esc(note)}</span>' if note else "") if x)
+        out.append(f'<tr><td>{esc(t["text"])}</td><td>{esc(name)}</td><td>{cell}</td></tr>')
+    out.append("</table>")
+    if len(r["clicks"]) > CLICK_MAX_IN_MAIL:
+        out.append(f'<p style="margin:2px 0;font-size:9pt">외 {len(r["clicks"]) - CLICK_MAX_IN_MAIL}개</p>')
+    return "".join(out)
+
+
+def _mail_html(new: list[dict], recovered: list[dict],
                images: list[tuple[str, Path]] | None = None) -> str:
     import html as _h
     esc = _h.escape
@@ -564,7 +785,7 @@ def _mail_html(new: list[dict], still: list[dict], recovered: list[dict],
         out.append("</table>")
         return "".join(out)
 
-    new, still, recovered = _group_rows(new), _group_rows(still), _group_rows(recovered)
+    new, recovered = _group_rows(new), _group_rows(recovered)
     parts = ['<div style="font-family:Malgun Gothic,Arial;font-size:10.5pt">']
     if new:
         parts.append(f"<p><b>새로 발견 {len(new)}건</b></p>" + table(new))
@@ -572,14 +793,12 @@ def _mail_html(new: list[dict], still: list[dict], recovered: list[dict],
             parts.append(_compare_html(new, images))
     if recovered:
         parts.append(f"<p><b>복구됨 {len(recovered)}건</b></p>" + table(recovered))
-    if still:
-        parts.append(f'<p style="color:#666">계속 문제 {len(still)}건 (이미 알림)</p>' + table(still))
     parts.append('<p style="color:#888;margin-top:16px">제품, 문구가 바뀐 건 알리지 않습니다. 의도된 변경이면 '
                  '<code>python who_moved_my_banner.py --rebaseline &lt;site&gt;</code> 로 기준을 다시 잡으세요.</p></div>')
     return "".join(parts)
 
 
-def send_mail(new: list[dict], still: list[dict], recovered: list[dict], subject_tag: str = "") -> bool:
+def send_mail(new: list[dict], recovered: list[dict], subject_tag: str = "") -> bool:
     try:
         outlook = _outlook_app()
         ns = outlook.GetNamespace("MAPI")
@@ -601,7 +820,7 @@ def send_mail(new: list[dict], still: list[dict], recovered: list[dict], subject
                    f"{', '.join(head)} ({', '.join(sites)})")
         mail.Subject = subject
         images: list[tuple[str, Path]] = []
-        mail.HTMLBody = _mail_html(new, still, recovered, images)
+        mail.HTMLBody = _mail_html(new, recovered, images)
         for cid, path in images:
             inline = mail.Attachments.Add(str(path))
             inline.PropertyAccessor.SetProperty(_MAPI_ATTACH_CONTENT_ID, cid)
@@ -665,7 +884,8 @@ def move_alert_mails(wait_sec: int = 0) -> int:
 
 # ─── 실행 ──────────────────────────────────────────────────────────
 
-def check_one(browser, site: str, url: str, base: list[dict] | None, stamp: str) -> dict:
+def check_one(browser, site: str, url: str, base: list[dict] | None, stamp: str,
+              slots: dict | None = None) -> dict:
     res = {"site": site, "url": url, "now": None, "issues": [], "shot": None, "error": ""}
     # 기준 캡처가 없는 컴포넌트가 있으면 이번에 컴포넌트마다 찍어 둔다 (기준 첫 저장, 기능 추가 직후 1회)
     need_comp_shots = COMP_SHOTS and (base is None or any("shot" not in c for c in base))
@@ -673,7 +893,7 @@ def check_one(browser, site: str, url: str, base: list[dict] | None, stamp: str)
     try:
         now = _open_and_read(browser, url,
                              comp_dir=OUTPUT_DIR / BASELINE_SHOT_SUBDIR / ukey if need_comp_shots else None,
-                             comp_prefix=stamp)
+                             comp_prefix=stamp, site=site, slots=slots)
     except Exception as e:
         now, res["error"] = [], str(e).splitlines()[0][:150]
     issues = compare(base, now) if base is not None else ([] if now else
@@ -711,6 +931,7 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
         return 0
     baseline = _load_json(BASELINE_JSON)
     alerts = _load_json(ALERT_STATE_JSON)
+    slots = _load_json(TAG_SLOTS_JSON)
     if resend:
         # 이미 알린 문제를 '새 문제' 로 다시 다뤄 한 번 더 보낸다 (아직 문제가 남아 있을 때만 메일이 간다)
         rs = resend.lower()
@@ -732,7 +953,7 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
                 for site, url in chunk:
                     re_base = bool(rebaseline) and (rebaseline.lower() == site or rebaseline.lower() in url.lower())
                     base = None if re_base else baseline.get(url, {}).get("components")
-                    r = check_one(browser, site, url, base, stamp)
+                    r = check_one(browser, site, url, base, stamp, slots)
                     r["rebaselined"] = re_base
                     out.append(r)
                     logger.info("%s %s %s: 컴포넌트 %d개%s", "⚠️" if r["issues"] else "✅", site, url,
@@ -747,6 +968,7 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
         for part in ex.map(worker, [c for c in chunks if c]):
             results.extend(part)
 
+    _save_json(TAG_SLOTS_JSON, slots)
     new, still, hist = [], [], []
     open_keys: dict[str, dict] = {}
     for r in results:
@@ -775,7 +997,7 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
 
     sent = False
     if mail and MAIL_ON_ISSUE and (new or recovered):
-        sent = send_mail(new, still, recovered, "[재발송]" if resend else "")
+        sent = send_mail(new, recovered, "[재발송]" if resend else "")
     if mail and MAIL_ON_ISSUE:
         # 보낸 직후에는 도착을 기다려 옮기고, 보낸 게 없어도 지난 실행에서 못 옮긴 메일이 있으면 옮긴다
         move_alert_mails(MAIL_MOVE_WAIT_SEC if sent else 0)

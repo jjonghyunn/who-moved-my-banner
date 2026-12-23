@@ -1,5 +1,5 @@
 # who-moved-my-banner  
-<sub>2026-12-15  Jonghyun Park w/ Claude</sub>  
+<sub>2026-12-23  Jonghyun Park w/ Claude</sub>  
 Checks campaign landing pages twice a day and tells you when a component quietly disappears.
 Products rotating is fine. Sections vanishing is not.
 
@@ -33,6 +33,7 @@ Products rotating is fine. Sections vanishing is not.
 | `MAIL_TO` | 받는 사람. 비우면 Outlook 기본 계정 = 나에게만 |
 | `MAIL_MOVE_TO_FOLDER` | 받은 알림을 옮길 받은편지함 하위 폴더 (`/` 구분, 없으면 만든다, 비우면 안 옮김) |
 | `COMP_SHOTS`, `COMP_SHOT_MAX_HEIGHT`, `COMPARE_IMAGE_WIDTH` | 컴포넌트 캡처 (기준 / 지금 비교 이미지) 사용 여부, 캡처 최대 높이, 메일 이미지 폭 |
+| `CLICK_INFO`, `CLICK_MAX_*`, `SLOT_*`, `BEACON_URL_RE`, `TRACKER_URL_RE` | 없어진 클릭 요소 표 사용 여부와 개수, 콜 값을 재는 상한, 재는 동안 막을 수집 콜과 추적 요청 URL |
 | `MAX_WORKERS`, `BROWSER_*`, `SCROLL_*` | 브라우저 병렬 수, 스크롤(레이지 로딩) 설정 |
 | `COOKIE_CONSENT_SELECTORS`, `COOKIE_WAIT_MS`, `COOKIE_HIDE_CSS` | 쿠키 동의 버튼, 버튼이 뜰 때까지 기다리는 시간, 닫기에 실패해도 캡처 전에 숨길 요소 |
 
@@ -65,16 +66,21 @@ python who_moved_my_banner.py --list          # 대상 URL 만 출력
 
 - **제품, 문구, 이미지가 바뀌는 건 비교하지 않는다.** 개수와 '비었는지' 만 본다.
 - 문제가 보이면 페이지를 **한 번 더 열어** 두 번 다 보일 때만 문제로 친다 (레이지 로딩 오탐 방지). 두 번째에 전체 캡처를 남겨 메일에 첨부한다.
-- 기준 갱신: 개수가 같거나 늘어난 종류는 지금 상태로 바꾸고, 줄어든 종류는 기준을 그대로 둔다. 의도된 개편이면 `--rebaseline` (그 페이지의 열린 알림은 '복구됨' 없이 지운다).
+- 기준 갱신: 개수가 같거나 늘어난 종류는 지금 상태로 바꾸고, 줄어든 종류와 비어 버린 컴포넌트는 기준을 그대로 둔다. 의도된 개편이면 `--rebaseline` (그 페이지의 열린 알림은 '복구됨' 없이 지운다).
 - 쿠키 동의 창은 늦게 뜨는 사이트가 있어 `COOKIE_WAIT_MS` 까지 기다려 닫고, 그래도 남으면 캡처 전에 `COOKIE_HIDE_CSS` 로 숨긴다. 창이 안 뜨는 사이트는 페이지마다 그만큼 더 걸린다.
 
 ## 5. 메일
 
-- 새 문제가 있거나 지난번 문제가 복구되면 메일 1통. 같은 문제는 다시 보내지 않는다.
+- 새 문제가 있거나 지난번 문제가 복구되면 메일 1통. 같은 문제는 다시 보내지 않고, 다른 메일에도 적지 않는다 (로그와 `_history.csv` 에만 남는다).
 - 메일이 실패하면 '알림 완료' 로 기록하지 않아 다음 실행 때 다시 보낸다.
 - 같은 site 의 여러 페이지에서 같은 컴포넌트(같은 문구)가 같은 상태면 **한 건으로 묶고** 페이지 목록을 붙인다. 공통 띠배너 하나가 빠졌을 때 페이지 수만큼 알림이 오지 않게 한다. 전체 캡처도 첫 페이지 1장만 첨부한다.
 - 본문 표 아래에 **기준 / 지금 비교**: 새 문제마다 기준 때 그 컴포넌트 캡처와 지금 캡처를 나란히 넣는다 (사라짐은 기준 캡처만). 페이지 전체 캡처는 계속 첨부한다.
   - 기준 캡처는 기준을 잡을 때 컴포넌트마다 한 번 찍는다 (위에서 `COMP_SHOT_MAX_HEIGHT` 까지). v1.0 으로 잡은 기준은 다음 실행 때 그 시점 모습으로 채워진다.
+- 비교 이미지 아래에 **없어진 클릭 요소** 표: 버튼 글자, link name, 콜 값(`v26 = …`, `v25`, `p11` 등과 이벤트).
+  - Adobe Analytics 태깅 속성(`an-tr|an-ca|an-ac|an-la` 또는 `data-omni-type|data-omni`)을 쓰는 페이지에서만 값이 나온다. 다른 태깅을 쓰면 `CLICK_INFO = False` 로 끈다.
+  - 버튼과 태깅은 기준에 저장한다. v1.5 전에 이미 사라진 컴포넌트는 "기준에 기록 없음" 으로 나온다.
+  - 라벨이 어느 변수로 가는지는 site 와 태깅 종류마다 한 번 재어 `_tag_slots.json` 에 둔다. 같은 태깅만 붙인 임시 링크를 누르고(메뉴 이동은 페이지 안 `#` 링크를 직접 누른다) 그동안 `BEACON_URL_RE`, `TRACKER_URL_RE` 에 맞는 요청은 막는다. **수집 서버 URL 이 다르면 `BEACON_URL_RE` 를 먼저 맞춘다.** 안 맞으면 클릭이 실제로 수집된다.
+  - 콜이 안 나온 태깅은 "콜 값 미확인". 처음 한 번은 재느라 실행이 더 걸린다.
 - 보낸 직후 받은편지함에 도착하면 `MAIL_MOVE_TO_FOLDER` 로 옮긴다 (제목이 `MAIL_SUBJECT_PREFIX` 로 시작하는 것만).
 
 ### Outlook 연결 - 클래식, 새 Outlook 공통
@@ -86,8 +92,9 @@ python who_moved_my_banner.py --list          # 대상 URL 만 출력
 
 | 파일 | 내용 |
 |---|---|
-| `_baseline.json` | URL 별 기준 컴포넌트 목록 (종류, 높이, 이미지 수, 링크 수, 앞부분 글자) |
+| `_baseline.json` | URL 별 기준 컴포넌트 목록 (종류, 높이, 이미지 수, 링크 수, 앞부분 글자, 클릭 요소) |
 | `_alert_state.json` | 알림 보낸 열린 문제 |
+| `_tag_slots.json` | site, 태깅 종류별 콜 값 위치 실측 (지우면 다시 잰다) |
 | `_history.csv` | 실행마다 URL 별 결과 누적 |
 | `_run_latest.log` | 마지막 실행 로그 (pythonw 예약 실행은 이것만 남는다) |
 | `shots/` | 문제 페이지 전체 캡처 + 지금 컴포넌트 캡처 |
@@ -114,6 +121,8 @@ Register-ScheduledTask -TaskName "who_moved_my_banner" -Action $act -Trigger $t1
 
 ## 버전 이력
 
+- v1.5 (2026-12-23): 사라졌거나 비어 버린 컴포넌트 안에 있던 클릭 요소의 link name 과 콜 값을 메일에 적는다, '비어 있음' 을 알린 뒤 다음 실행에 '복구됨' 이 잘못 나가던 문제 수정
+- v1.4 (2026-12-23): 이미 알린 '계속 문제' 는 메일에 적지 않는다
 - v1.3 (2026-12-15): 쿠키 창이 늦게 떠도 기다려 닫고 남으면 숨긴 뒤 찍는다, 사라진 컴포넌트를 순번 대신 문구로 짚는다 (기준 캡처 승계도 같은 방식), 같은 site 여러 페이지의 같은 문제는 메일에 한 건으로 묶는다, `--rebaseline` 한 페이지는 복구 알림을 보내지 않는다
 - v1.2 (2026-12-10): `EXTRA_URLS` 는 `TARGET_SITES` 밖 site 라도 본다 (전에는 걸러져 빠졌다)
 - v1.1 (2026-12-10): 기준 때 컴포넌트 캡처를 남겨 메일 본문에 기준 / 지금 이미지를 나란히 넣는다, `--resend` 로 남아 있는 문제 다시 보내기
