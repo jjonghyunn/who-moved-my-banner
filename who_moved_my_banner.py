@@ -1,10 +1,7 @@
 # who_moved_my_banner.py
+# 2026-12-24  Jonghyun Park w/ Claude  - v1.9: 메일 제목을 도구 이름 대신 "페이지 변경 알림" 과 site 별 변화로 바꾸고, 본문 맨 위에 안내 한 줄(MAIL_INTRO)을 넣었다.
+#                                        누적 기록 HTML 최신본을 공유 폴더(HISTORY_PUBLISH_DIR)에도 두고, 이전 버전은 그 안의 old 로 옮긴다
 # 2026-12-24  Jonghyun Park w/ Claude  - v1.8: 전체 페이지 비교의 클릭 요소 배지와 강조 줄 색을 기록 HTML 톤에 맞추고 글자를 줄였다
-# 2026-12-24  Jonghyun Park w/ Claude  - v1.7: 한 페이지에서 여러 영역이 바뀌면(PAGE_COMPARE_MIN) 전체 페이지 AS-WAS / AS-IS 를 나란히 놓고 바뀐 영역에
-#                                        번호를 표시한다. 같은 자리에서 종류만 바뀐 것은 '교체', 제목 문구가 바뀐 것은 '문구 바뀜' 으로 적고,
-#                                        문구 변화는 메일이 없어도 시점을 기록에 남긴다. 긴 페이지(16,384px 넘음)의 캡처가 깨지던 문제와
-#                                        받은편지함에 지난 알림이 남아 있으면 방금 보낸 메일을 폴더로 못 옮기던 문제,
-#                                        기준을 잴 때 이미지가 덜 떠 있으면 다음에 '커짐' 으로 잘못 알리던 문제 수정
 # (이전 버전 이력은 git history / GitHub Releases 참조 - 헤더에는 최근 2개 항목만 남긴다)
 r"""
 who_moved_my_banner - 캠페인 페이지의 컴포넌트가 조용히 사라지거나 비어 버리면 알린다.
@@ -53,6 +50,7 @@ import argparse
 import json
 import logging
 import re
+import shutil
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -89,8 +87,11 @@ MOSTLY_GONE_RATIO: float = 0.5          # 컴포넌트가 기준의 이 비율 �
 
 # ─── 메일 ──────────────────────────────────────────────────────────
 MAIL_ON_ISSUE: bool = True
+MAIL_SUBJECT_MAX: int = 4               # 제목에 적는 변화 수. 넘으면 "외 N건"
 MAIL_TO: str = ""                       # 비우면 Outlook 기본 계정 = 나에게만
-MAIL_SUBJECT_PREFIX: str = f"[who_moved_my_banner][{CAMPAIGN_TAG}]"
+MAIL_SUBJECT_PREFIX: str = f"[{CAMPAIGN_TAG} 페이지 변경 알림]"
+# 본문 맨 위 안내 한 줄. 비우면 안 넣는다
+MAIL_INTRO: str = f"{len(TARGET_SITES)}개 site의 캠페인 페이지를 하루 두 번 확인해, 바뀐 곳이 있을 때만 보냅니다."
 # 받은 알림 메일을 옮길 폴더 - 받은편지함 기준 하위 경로("/" 구분). 없으면 만든다. 비우면 안 옮긴다.
 # 제목이 MAIL_SUBJECT_PREFIX 로 시작하는 메일만 옮기므로 promo 알림과 섞이지 않는다.
 MAIL_MOVE_TO_FOLDER: str = f"Alerts/{CAMPAIGN_TAG} component changes"
@@ -98,6 +99,9 @@ MAIL_MOVE_WAIT_SEC: int = 300           # 보낸 메일이 받은편지함에 �
 MAIL_ATTACH_HISTORY: bool = True        # 지금까지의 기록을 쌓은 HTML (history_<CAMPAIGN_TAG>_<YYMMDD>_vN.html) 첨부
 TARGET_LABEL: str = "대상"              # 기록 HTML 의 APPENDIX 구분 이름: TARGET_SITES / EXTRA_URLS
 EXTRA_LABEL: str = "추가"
+# 기록 HTML 최신본 1개를 둘 폴더. 이전 버전은 그 안의 HISTORY_OLD_SUBDIR 로 옮긴다. None 이면 안 함
+HISTORY_PUBLISH_DIR: Path | None = None
+HISTORY_OLD_SUBDIR: str = "old"
 HISTORY_MAX_MB: float = 8               # HTML 이 이 크기를 넘으면 오래된 건부터 이미지를 뺀다
 MAIL_ATTACH_SHOTS: bool = True          # 문제 페이지 전체 캡처 첨부
 SHOT_JPEG_QUALITY: int = 60
@@ -1439,6 +1443,8 @@ def _mail_html(new: list[dict], recovered: list[dict],
     pages, new = _split_pages(new) if images is not None else ([], new)
     new, recovered = _group_rows(new), _group_rows(recovered)
     parts = ['<div style="font-family:Malgun Gothic,Arial;font-size:10.5pt">']
+    if MAIL_INTRO:
+        parts.append(f'<p style="color:#5B666B">{esc(MAIL_INTRO)}</p>')
     if new:
         lost, grown = [r for r in new if r["kind"] not in _GROW_KINDS], [r for r in new if r["kind"] in _GROW_KINDS]
         if lost:
@@ -1595,6 +1601,27 @@ def _next_history_path() -> tuple[Path, str]:
     return d / f"{head}{n}.html", f"v{n}"
 
 
+def publish_history(src: Path) -> None:
+    """기록 HTML 을 공유 폴더에 두고, 거기 있던 이전 버전은 old 로 옮긴다. 이 도구가 만든 이름(history_<태그>_*.html)만 건드린다."""
+    if not HISTORY_PUBLISH_DIR:
+        return
+    if not HISTORY_PUBLISH_DIR.is_dir():
+        logger.warning("⚠️ 기록 HTML 을 둘 폴더가 없습니다: %s", HISTORY_PUBLISH_DIR)
+        return
+    # 새 파일을 먼저 두고 나서 옮긴다 (중간에 실패해도 최신본은 남는다)
+    shutil.copy2(src, HISTORY_PUBLISH_DIR / src.name)
+    old = HISTORY_PUBLISH_DIR / HISTORY_OLD_SUBDIR
+    for p in HISTORY_PUBLISH_DIR.glob(f"history_{CAMPAIGN_TAG}_*.html"):
+        if p.name == src.name:
+            continue
+        try:
+            old.mkdir(exist_ok=True)
+            p.replace(old / p.name)
+        except OSError as e:                # 누가 열어 두었으면 다음 실행 때 옮긴다
+            logger.warning("⚠️ 이전 기록 HTML 을 old 로 못 옮김: %s (%s)", p.name, e)
+    logger.info("📄 기록 HTML 저장: %s", HISTORY_PUBLISH_DIR / src.name)
+
+
 def build_history_html(path: Path | None = None) -> Path | None:
     """기록 전체(건별로 접고 펼침, 최신이 위)와 확인 대상 URL 목록을 HTML 하나로 만든다. path 를 주면 버전 없이 거기에 쓴다."""
     import html as _h
@@ -1656,24 +1683,23 @@ def send_mail(new: list[dict], recovered: list[dict], subject_tag: str = "") -> 
         ns = outlook.GetNamespace("MAPI")
         mail = outlook.CreateItem(_OL_MAIL_ITEM)
         mail.To = MAIL_TO.strip() or _self_address(ns)
-        sites = sorted({r["site"] for r in new + recovered})
         pages, rest = _split_pages(new)
         g_new, g_rec = _group_rows(rest), _group_rows(recovered)
-        head = [f"한 페이지에서 {len(p[0]['page_compare']['items'])}곳 바뀜" for p in pages]
-        n_grow = sum(g["kind"] in _GROW_KINDS for g in g_new)
-        if len(g_new) > n_grow:
-            head.append(f"새 문제 {len(g_new) - n_grow}")
-        if n_grow:
-            head.append(f"새로 생김/커짐 {n_grow}")
-        if recovered:
-            head.append(f"복구 {len(g_rec)}")
+        # 제목: site 별로 무엇이 바뀌었는지. 예) AU 11곳 바뀜, IN 비어 있음
+        head = [f"{p[0]['site'].upper()} {len(p[0]['page_compare']['items'])}곳 바뀜" for p in pages]
+        for rows, tail in ((g_new, ""), (g_rec, " 복구")):
+            by: dict[tuple[str, str], int] = {}
+            for g in rows:
+                by[(g["site"].upper(), g["kind"])] = by.get((g["site"].upper(), g["kind"]), 0) + 1
+            head += [f"{site} {kind}{f' {n}건' if n > 1 else ''}{tail}" for (site, kind), n in by.items()]
+        if len(head) > MAIL_SUBJECT_MAX:
+            head = head[:MAIL_SUBJECT_MAX] + [f"외 {len(head) - MAIL_SUBJECT_MAX}건"]
         # 묶인 건은 첫 페이지 캡처 1장만 첨부한다
         shots: list[Path] = []
         for g in _group_rows([p[0] for p in pages]) + g_new:
             if g["page_shots"] and Path(g["page_shots"][0]) not in shots:
                 shots.append(Path(g["page_shots"][0]))
-        subject = (f"{MAIL_SUBJECT_PREFIX}{subject_tag} {datetime.now():%m-%d %H:%M} "
-                   f"{', '.join(head)} ({', '.join(sites)})")
+        subject = (f"{MAIL_SUBJECT_PREFIX}{subject_tag} {', '.join(head)} ({datetime.now():%m/%d})")
         mail.Subject = subject
         images: list[tuple[str, Path]] = []
         mail.HTMLBody = _mail_html(new, recovered, images)
@@ -1685,6 +1711,7 @@ def send_mail(new: list[dict], recovered: list[dict], subject_tag: str = "") -> 
                 hp = build_history_html()
                 if hp:
                     mail.Attachments.Add(str(hp))
+                    publish_history(hp)
             except Exception as e:          # 기록 첨부가 안 돼도 알림은 보낸다
                 logger.warning("⚠️ 기록 HTML 첨부 실패: %s", e)
         if MAIL_ATTACH_SHOTS:
@@ -1888,6 +1915,7 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
     recovered = [v for k, v in alerts.items() if k not in open_keys and v.get("url") in target_urls]
 
     _append_history(hist)               # 메일에 붙는 기록 HTML 이 이번 결과까지 읽도록 먼저 쓴다
+    before = _load_events()
     try:
         _update_events(run_at, new, open_keys, {r["url"] for r in results}, rebased, copies)
     except Exception as e:
@@ -1895,6 +1923,12 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
     sent = ""
     if mail and MAIL_ON_ISSUE and (new or recovered):
         sent = send_mail(new, recovered, "[재발송]" if resend else "")
+    if HISTORY_PUBLISH_DIR and not sent and _load_events() != before:
+        # 메일 없이 기록만 바뀐 날(문구 변화 등)에도 공유 폴더에는 최신본을 둔다
+        try:
+            publish_history(build_history_html())
+        except Exception as e:
+            logger.warning("⚠️ 기록 HTML 저장 실패: %s", e)
     if mail and MAIL_ON_ISSUE:
         # 보낸 직후에는 도착을 기다려 옮기고, 보낸 게 없어도 지난 실행에서 못 옮긴 메일이 있으면 옮긴다
         move_alert_mails(MAIL_MOVE_WAIT_SEC if sent else 0, sent)

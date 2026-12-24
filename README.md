@@ -35,6 +35,8 @@ Products rotating is fine. Sections vanishing is not.
 | `IGNORE_TYPES` | 컴포넌트로 치지 않을 종류 (여백 컴포넌트 등) |
 | `EMPTY_HEIGHT_RATIO`, `EMPTY_MIN_BASE_HEIGHT` | '비어 있음' 높이 기준 |
 | `MOSTLY_GONE_RATIO` | 기준의 이 비율 미만만 잡히면 '대부분 사라짐' |
+| `MAIL_SUBJECT_PREFIX`, `MAIL_SUBJECT_MAX`, `MAIL_INTRO` | 메일 제목 머리말, 제목에 적는 변화 수, 본문 맨 위 안내 한 줄 |
+| `HISTORY_PUBLISH_DIR`, `HISTORY_OLD_SUBDIR` | 누적 기록 HTML 최신본 1개를 둘 폴더와 이전 버전을 옮길 하위 폴더. `None` 이면 안 함 |
 | `MAIL_TO` | 받는 사람. 비우면 Outlook 기본 계정 = 나에게만 |
 | `MAIL_MOVE_TO_FOLDER` | 받은 알림을 옮길 받은편지함 하위 폴더 (`/` 구분, 없으면 만든다, 비우면 안 옮김) |
 | `COMP_SHOTS`, `COMP_SHOT_MAX_HEIGHT`, `COMPARE_IMAGE_WIDTH` | 컴포넌트 캡처 (AS-WAS / AS-IS 비교 이미지) 사용 여부, 캡처 최대 높이, 메일 이미지 폭 |
@@ -146,6 +148,7 @@ Register-ScheduledTask -TaskName "who_moved_my_banner" -Action $act -Trigger $t1
 
 ## 버전 이력
 
+- v1.9 (2026-12-24): 메일 제목을 site 별 변화가 바로 보이게 바꾸고 본문 안내 한 줄 추가, 누적 기록 HTML 최신본을 공유 폴더에 두고 이전 버전은 old 로 옮김
 - v1.8 (2026-12-24): 전체 페이지 비교의 클릭 요소 배지와 강조 줄 색을 기록 HTML 톤에 맞춤
 - v1.7 (2026-12-24): 한 페이지에서 여러 곳이 바뀌면 전체 페이지 AS-WAS / AS-IS 를 나란히 놓고 번호를 표시한다 (전체 길이 작은 그림, 클릭 요소 강조, 바뀐 단어만 진하게), 교체, 문구 바뀜, 작아짐 상태 추가, 문구가 바뀐 시점 기록, 긴 페이지(16,384px 넘음) 캡처가 깨지던 문제, 이미지가 덜 뜬 기준 때문에 커짐으로 잘못 알리던 문제, 방금 보낸 메일을 폴더로 못 옮기던 문제 수정
 - v1.6 (2026-12-23): 없어진 것이 클릭 요소인지 아닌지, 줄거나 늘어난 높이만큼 움직인 바로 아래 영역(종류, 문구, 이미지)을 적는다, 새로 생김과 커짐도 알린다, 같은 site 여러 페이지는 표로 묶는다, class 이름만 바뀐 컴포넌트를 사라짐으로 알리던 오탐 수정, 지금까지의 기록을 쌓은 HTML 을 메일마다 첨부
