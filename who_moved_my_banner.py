@@ -1,13 +1,10 @@
 # who_moved_my_banner.py
+# 2026-12-24  Jonghyun Park w/ Claude  - v1.8: 전체 페이지 비교의 클릭 요소 배지와 강조 줄 색을 기록 HTML 톤에 맞추고 글자를 줄였다
 # 2026-12-24  Jonghyun Park w/ Claude  - v1.7: 한 페이지에서 여러 영역이 바뀌면(PAGE_COMPARE_MIN) 전체 페이지 AS-WAS / AS-IS 를 나란히 놓고 바뀐 영역에
 #                                        번호를 표시한다. 같은 자리에서 종류만 바뀐 것은 '교체', 제목 문구가 바뀐 것은 '문구 바뀜' 으로 적고,
 #                                        문구 변화는 메일이 없어도 시점을 기록에 남긴다. 긴 페이지(16,384px 넘음)의 캡처가 깨지던 문제와
 #                                        받은편지함에 지난 알림이 남아 있으면 방금 보낸 메일을 폴더로 못 옮기던 문제,
 #                                        기준을 잴 때 이미지가 덜 떠 있으면 다음에 '커짐' 으로 잘못 알리던 문제 수정
-# 2026-12-23  Jonghyun Park w/ Claude  - v1.6: 없어진 것이 클릭 요소인지(클릭 데이터가 끊기는지) 아닌지를 문제 설명과 _history.csv 에도 적는다,
-#                                        줄어든 높이와 그만큼 위로 올라온 바로 아래 영역도 같이 적는다. 반대로 새로 생기거나 커져
-#                                        아래로 밀린 영역도 알린다. 내용이 같고 class 이름만 바뀐 컴포넌트는 사라짐으로 보지 않는다.
-#                                        지금까지의 기록을 접고 펼치는 HTML 하나로 쌓아 메일마다 첨부한다 (Outlook 본문은 접기를 지원하지 않는다)
 # (이전 버전 이력은 git history / GitHub Releases 참조 - 헤더에는 최근 2개 항목만 남긴다)
 r"""
 who_moved_my_banner - 캠페인 페이지의 컴포넌트가 조용히 사라지거나 비어 버리면 알린다.
@@ -940,7 +937,7 @@ def _page_image(rows, items: list[dict], was_sheet, now_sheet, out_dir: Path, pr
     w, gap, pad, mini = PAGE_COMPARE_COL_WIDTH, _PAGE_COMPARE_GAP, 3, PAGE_COMPARE_MINI_WIDTH
     scale = w / BROWSER_VIEWPORT["width"]
     try:
-        font, small, kor = ImageFont.truetype(PAGE_COMPARE_FONT, 14), ImageFont.truetype(PAGE_COMPARE_FONT, 10), True
+        font, small, kor = ImageFont.truetype(PAGE_COMPARE_FONT, 14), ImageFont.truetype(PAGE_COMPARE_FONT, 11), True
     except OSError:
         font, small, kor = ImageFont.load_default(), ImageFont.load_default(), False
 
@@ -1026,15 +1023,15 @@ def _page_image(rows, items: list[dict], was_sheet, now_sheet, out_dir: Path, pr
             n = ck["n_now" if x else "n_was"]
             if n:
                 chip = f"클릭 요소 {n}개"
-                l, t, r, b = draw.textbbox((0, 0), chip, font=font)
-                click_chips.append((x + w - 1 - (r - l) - 14, yy - bar + 2, x + w - 4, yy - 2, chip, _MARK_COLORS[kind]))
+                l, t, r, b = draw.textbbox((0, 0), chip, font=small)
+                click_chips.append((x + w - (r - l) - 18, yy - bar + 4, x + w - 6, yy - 4, chip, _MARK_COLORS[kind]))
         l, t, r, b = draw.textbbox((0, 0), text, font=font)
         draw.rectangle((x, yy - bar, x + w - 1, yy), fill=_MARK_COLORS[kind])
         draw.text((x + 6 - l, yy - bar + (bar - (b - t)) // 2 - t), text, fill="white", font=font)
     for x1, y1, x2, y2, chip, color in click_chips:
-        l, t, r, b = draw.textbbox((0, 0), chip, font=font)
-        draw.rectangle((x1, y1, x2, y2), fill="#FFE14D")
-        draw.text(((x1 + x2 - (r - l)) // 2 - l, (y1 + y2 - (b - t)) // 2 - t), chip, fill="#222222", font=font)
+        l, t, r, b = draw.textbbox((0, 0), chip, font=small)
+        draw.rectangle((x1, y1, x2, y2), fill="#FFFFFF")
+        draw.text(((x1 + x2 - (r - l)) // 2 - l, (y1 + y2 - (b - t)) // 2 - t), chip, fill=color, font=small)
     out_dir.mkdir(parents=True, exist_ok=True)
     files, top = [], 0
     while top < sheet.height:                       # 되도록 영역 경계에서 나눈다
@@ -1317,7 +1314,7 @@ def _change_table(items: list[dict], w: int) -> str:
         where = f'<span style="color:#888;font-size:8pt">{esc(sh["where"])} 아래</span><br>' if sh.get("where") else ""
         n0, n1 = sh["n_was"], sh["n_now"]
         if sh["heavy"]:
-            click = (f'<span style="background:{color};color:#ffffff;font-size:11pt;font-weight:bold">&nbsp;'
+            click = (f'<span style="background:{color};color:#ffffff;font-size:9pt;font-weight:bold">&nbsp;'
                      + (f"{n0} → {n1}개" if it["kind"] == "교체" else f"{n1}개") + "&nbsp;</span>")
             if it["kind"] == "교체":
                 click += "".join(f'<br><span style="font-size:8pt"><b style="color:#0B5D57">+ {esc(x)}</b></span>' for x in sh["tr_new"])
@@ -1329,7 +1326,7 @@ def _change_table(items: list[dict], w: int) -> str:
         else:
             click = dash
         note = small(sh.get("note", ""))
-        out.append(f'<tr{" bgcolor=" + chr(34) + "#FFF9DB" + chr(34) if sh["heavy"] else ""}>'
+        out.append(f'<tr{" bgcolor=" + chr(34) + "#F1F6F6" + chr(34) if sh["heavy"] else ""}>'
                    f'<td align="center"><b style="color:{color}">{it["no"]}</b></td><td nowrap><b style="color:{color}">{esc(it["kind"])}</b></td>'
                    f'<td>{where if a != dash else ""}{a}{note if it["kind"] == "사라짐" else ""}</td>'
                    f'<td>{where}{b}{"" if it["kind"] == "사라짐" else note}</td><td>{click}</td></tr>')
