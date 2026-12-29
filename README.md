@@ -1,5 +1,5 @@
 # who-moved-my-banner  
-<sub>2026-12-24  Jonghyun Park w/ Claude</sub>  
+<sub>2026-12-29  Jonghyun Park w/ Claude</sub>  
 Checks campaign landing pages twice a day and tells you when a component quietly disappears.
 Products rotating is fine. Sections vanishing is not.
 
@@ -63,6 +63,12 @@ python who_moved_my_banner.py --list          # 대상 URL 만 출력
 
 ## 4. 판정
 
+**URL 을 먼저 본다** (v1.10): 다른 URL 로 넘어가면(리다이렉트) 다른 페이지이므로 컴포넌트를 비교하지 않는다. 메일도 보내지 않고 기준도 바꾸지 않는다.
+
+- 같은 페이지 = host(www 제외)와 경로가 같고, 원래 URL 의 쿼리(`?category=tv` 등)가 남아 있음
+- 넘어간 페이지는 로그, `_history.csv`(`URL 바뀜` + 넘어간 URL), 기록 HTML 의 APPENDIX 에만 적는다. 열려 있던 알림은 '복구됨' 없이 닫는다
+- 원래 URL 로 돌아오면 다시 비교한다. 넘어간 페이지를 계속 보려면 그 URL 을 `EXTRA_URLS` 에 넣거나 `--rebaseline <URL 일부>` 로 받는다
+
 1. 페이지를 열고 끝까지 스크롤해 레이지 로딩 영역을 띄운다.
 2. 본문 루트(`#content`, `#container`, `main`)에서 보이는 자식이 3개 이상인 층까지 내려가, 그 자식들을 **컴포넌트**로 본다.
    감싸기만 하는 래퍼(class 에 `wrap`, `responsivegrid`, `aem-Grid`)는 한 층 더 풀어 본다.
@@ -107,6 +113,9 @@ python who_moved_my_banner.py --list          # 대상 URL 만 출력
 - **누적 기록 HTML** 첨부: 지금까지의 건을 최신순으로 쌓은 `history_<CAMPAIGN_TAG>_<YYMMDD>_vN.html` (N = 그날 만든 순서). `HISTORY` 탭은 건별로 접고 펼치고, `APPENDIX` 탭은 확인 대상 URL 과 마지막 확인 결과를 보여 준다. 이미지가 파일 안에 들어 있어 이 파일만 있으면 열린다. Outlook 본문은 접기를 지원하지 않아 첨부로 붙인다.
 - 방금 보낸 메일이 받은편지함에 도착할 때까지 기다려 `MAIL_MOVE_TO_FOLDER` 로 옮긴다. 늦으면 다음 실행 때 옮긴다 (제목이 `MAIL_SUBJECT_PREFIX` 로 시작하는 것만).
 
+- **이전 메일 정정** (v1.10): 잘못 나간 알림이 있으면 `output/_notices.json` 에 문구와 지울 건을 적어 둔다. 다음 알림 메일 아래쪽에 한 번 적고, 그때 기록 HTML 에서도 지운다. 발송에 실패하면 다음 메일까지 남는다.
+  `{"notices": [{"text": "...", "drop_events": [{"start": "YYYY-MM-DD HH:MM", "url": "https://..."}]}]}`
+
 ### Outlook 연결 - 클래식, 새 Outlook 공통
 
 - 새 Outlook 은 COM 을 지원하지 않는다. 스크립트는 **창 없는 클래식 `OUTLOOK.EXE`(-Embedding)** 를 띄워 메일을 보낸다.
@@ -121,6 +130,7 @@ python who_moved_my_banner.py --list          # 대상 URL 만 출력
 | `_tag_slots.json` | site, 태깅 종류별 콜 값 위치 실측 (지우면 다시 잰다) |
 | `history/` | 메일에 첨부한 누적 기록 HTML (버전별로 남긴다) |
 | `_events.json` | 누적 기록의 원본 (건별 시작, 끝, 내용, 이미지). 오탐으로 확인된 건은 `kind` 를 `오탐` 으로 바꾸면 건수에서 빠진다 |
+| `_notices.json` | 다음 알림 메일에 적을 정정 내용 (보내면 비워진다) |
 | `_history.csv` | 실행마다 URL 별 결과 누적 |
 | `_run_latest.log` | 마지막 실행 로그 (pythonw 예약 실행은 이것만 남는다) |
 | `shots/` | 문제 페이지 전체 캡처 + 지금 컴포넌트 캡처 |
@@ -148,6 +158,7 @@ Register-ScheduledTask -TaskName "who_moved_my_banner" -Action $act -Trigger $t1
 
 ## 버전 이력
 
+- v1.10 (2026-12-29): 컴포넌트 비교 전에 URL 확인. 다른 URL 로 넘어간 페이지는 비교, 알림, 기준 갱신을 하지 않음. 다음 알림 메일에 정정 내용을 적는 `_notices.json` 추가
 - v1.9 (2026-12-24): 메일 제목을 site 별 변화가 바로 보이게 바꾸고 본문 안내 한 줄 추가, 누적 기록 HTML 최신본을 공유 폴더에 두고 이전 버전은 old 로 옮김
 - v1.8 (2026-12-24): 전체 페이지 비교의 클릭 요소 배지와 강조 줄 색을 기록 HTML 톤에 맞춤
 - v1.7 (2026-12-24): 한 페이지에서 여러 곳이 바뀌면 전체 페이지 AS-WAS / AS-IS 를 나란히 놓고 번호를 표시한다 (전체 길이 작은 그림, 클릭 요소 강조, 바뀐 단어만 진하게), 교체, 문구 바뀜, 작아짐 상태 추가, 문구가 바뀐 시점 기록, 긴 페이지(16,384px 넘음) 캡처가 깨지던 문제, 이미지가 덜 뜬 기준 때문에 커짐으로 잘못 알리던 문제, 방금 보낸 메일을 폴더로 못 옮기던 문제 수정

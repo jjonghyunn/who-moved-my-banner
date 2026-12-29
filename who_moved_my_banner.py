@@ -1,7 +1,8 @@
 # who_moved_my_banner.py
+# 2026-12-29  Jonghyun Park w/ Claude  - v1.10: 컴포넌트를 비교하기 전에 URL 부터 본다. 다른 URL 로 넘어가면 다른 페이지이므로 비교, 알림, 기준 갱신을 하지 않는다.
+#                                        지난 알림의 정정 내용은 _notices.json 에 적어 두면 다음 알림 메일에 함께 적고, 그 건을 기록 HTML 에서 지운다
 # 2026-12-24  Jonghyun Park w/ Claude  - v1.9: 메일 제목을 도구 이름 대신 "페이지 변경 알림" 과 site 별 변화로 바꾸고, 본문 맨 위에 안내 한 줄(MAIL_INTRO)을 넣었다.
 #                                        누적 기록 HTML 최신본을 공유 폴더(HISTORY_PUBLISH_DIR)에도 두고, 이전 버전은 그 안의 old 로 옮긴다
-# 2026-12-24  Jonghyun Park w/ Claude  - v1.8: 전체 페이지 비교의 클릭 요소 배지와 강조 줄 색을 기록 HTML 톤에 맞추고 글자를 줄였다
 # (이전 버전 이력은 git history / GitHub Releases 참조 - 헤더에는 최근 2개 항목만 남긴다)
 r"""
 who_moved_my_banner - 캠페인 페이지의 컴포넌트가 조용히 사라지거나 비어 버리면 알린다.
@@ -16,14 +17,16 @@ who_moved_my_banner - 캠페인 페이지의 컴포넌트가 조용히 사라지
      - 감싸기만 하는 래퍼(class 에 wrap, responsivegrid, aem-Grid)는 한 층 더 풀어 본다
      - 컴포넌트 종류 = 첫 class 토큰 (예: pd-g-offer-product-card-list). IGNORE_TYPES 는 뺀다
   3) 처음 보는 URL 은 지금 상태를 기준(baseline)으로 저장만 한다
-  4) 기준과 비교해 알린다
+  4) 열린 URL 이 원래 URL 과 다르면(리다이렉트) 다른 페이지로 보고 비교하지 않는다. 기준도 그대로 두고, 원래 URL 로 돌아오면 다시 비교한다
+     옮겨 간 페이지를 계속 보려면 그 URL 을 대상에 넣거나, --rebaseline 으로 지금 열리는 페이지를 기준으로 받는다
+  5) URL 이 같으면 기준과 비교해 알린다
      - 사라짐: 종류별 개수가 기준보다 줄었다. 어느 것이 빠졌는지는 기준과 지금의 문구(문구가 없으면 이미지 파일명)를
        맞춰 보고 짝이 없는 기준 컴포넌트로 정한다 (같은 문구 먼저, 남은 것은 가장 비슷한 것끼리)
      - 비어 있음: 위처럼 짝지은 같은 종류인데 이미지와 링크가 0개가 됐거나 높이가 EMPTY_HEIGHT_RATIO 미만으로 줄었다
      - 열기 실패: 페이지가 안 열리거나 컴포넌트를 하나도 못 찾았다
      - 제품, 문구, 이미지가 바뀌는 건 문제로 보지 않는다. 제목과 첫 배너의 문구가 바뀐 시점만 기록에 남긴다 (COPY_CHANGE_LOG)
      - 문제가 보이면 페이지를 한 번 더 열어 두 번 다 보일 때만 문제로 친다 (레이지 로딩 오탐 방지)
-  5) 새 문제가 있으면 메일 1통 (받는 사람 MAIL_TO, 비우면 나에게만). 같은 문제는 다시 안 보내고 (다른 메일에도 적지 않는다), 복구되면 다음 메일에 같이 적는다
+  6) 새 문제가 있으면 메일 1통 (받는 사람 MAIL_TO, 비우면 나에게만). 같은 문제는 다시 안 보내고 (다른 메일에도 적지 않는다), 복구되면 다음 메일에 같이 적는다
      - 같은 site 의 여러 페이지에서 같은 컴포넌트(같은 문구)가 같은 상태면 한 건으로 묶고 페이지 목록을 붙인다
      - 문제 페이지는 전체 캡처를 남겨 메일에 첨부한다 (묶인 건은 첫 페이지 1장)
      - 쿠키 동의 창은 뜰 때까지 COOKIE_WAIT_MS 기다려 닫고, 그래도 남으면 캡처 전에 COOKIE_HIDE_CSS 로 숨긴다
@@ -166,6 +169,7 @@ OUTPUT_DIR: Path = SCRIPT_DIR / "output"
 BASELINE_JSON: str = "_baseline.json"
 ALERT_STATE_JSON: str = "_alert_state.json"
 HISTORY_CSV: str = "_history.csv"
+NOTICES_JSON: str = "_notices.json"      # 다음 알림 메일에 한 번 적을 정정 내용 {"notices": [{"text", "drop_events": [{"start", "url"}]}]}
 EVENTS_JSON: str = "_events.json"        # 누적 HTML 의 원본 (건별 시작, 끝, 내용, 이미지)
 TAG_SLOTS_JSON: str = "_tag_slots.json"  # 태깅 종류별 콜 값 위치 실측
 RUN_LOG: str = "_run_latest.log"
@@ -533,9 +537,22 @@ def _call_info(site: str, t: dict, slots: dict) -> tuple[str, str, str]:
     return name, val + (f" ({', '.join(s['events'])})" if s["events"] else ""), note
 
 
+class PageMoved(Exception):
+    """열린 URL 이 기대한 URL 과 다르다 (리다이렉트). 문구 = 넘어간 URL."""
+
+
+def _same_page(expected: str, final: str) -> bool:
+    """host(www 제외)와 경로가 같고, 원래 URL 의 쿼리(?category=tv 등)가 남아 있으면 같은 페이지."""
+    from urllib.parse import parse_qsl, urlsplit
+    a, b = urlsplit(expected.lower()), urlsplit(final.lower())
+    return (a.netloc.removeprefix("www.") == b.netloc.removeprefix("www.") and a.path.rstrip("/") == b.path.rstrip("/")
+            and set(parse_qsl(a.query)) <= set(parse_qsl(b.query)))
+
+
 def _open_and_read(browser, url: str, shot: Path | None = None,
                    comp_dir: Path | None = None, comp_prefix: str = "",
-                   site: str = "", slots: dict | None = None) -> list[dict]:
+                   site: str = "", slots: dict | None = None, expect: str = "", seen: dict | None = None) -> list[dict]:
+    """expect 를 주면 다른 URL 로 넘어갔을 때 PageMoved 를 낸다. seen 에는 실제로 열린 URL 을 적는다."""
     kwargs = {"locale": BROWSER_LOCALE, "viewport": BROWSER_VIEWPORT}
     if BROWSER_USER_AGENT:
         kwargs["user_agent"] = BROWSER_USER_AGENT
@@ -546,11 +563,17 @@ def _open_and_read(browser, url: str, shot: Path | None = None,
         resp = page.goto(url, wait_until="load")
         if resp is not None and resp.status >= 400:
             raise RuntimeError(f"HTTP {resp.status}")
+        if expect and not _same_page(expect, page.url):
+            raise PageMoved(page.url)
         _accept_cookies(page, COOKIE_WAIT_MS)
         for _ in range(SCROLL_STEPS):
             page.mouse.wheel(0, SCROLL_STEP_PX)
             page.wait_for_timeout(SCROLL_WAIT_MS)
         page.wait_for_timeout(SETTLE_MS)
+        if expect and not _same_page(expect, page.url):     # 스크립트로 늦게 넘어간 경우
+            raise PageMoved(page.url)
+        if seen is not None:
+            seen["final"] = page.url
         _accept_cookies(page, 0)        # 스크롤 중에 뒤늦게 뜬 경우
         if COOKIE_HIDE_CSS:
             try:
@@ -1369,6 +1392,7 @@ def _page_compare_html(r: dict, images: list[tuple[str, Path]], heading: bool = 
 
 
 _STILL_LABEL = {"사라짐": "현재도 없음", "대부분 사라짐": "현재도 대부분 없음"}     # 아직 안 끝난 건의 표시
+MOVED_KIND = "URL 바뀜"      # 다른 URL 로 넘어가 비교하지 않은 페이지 (_history.csv, APPENDIX)
 VOID_KIND = "오탐"            # _events.json 에서 kind 를 이렇게 바꾸면 기록 건수에서 뺀다
 PAGE_GRID_MARK = 'class="pages"'
 _GROW_KINDS = ("새로 생김", "커짐")
@@ -1427,7 +1451,7 @@ def _clicks_html(r: dict, slots: dict) -> str:
 
 
 def _mail_html(new: list[dict], recovered: list[dict],
-               images: list[tuple[str, Path]] | None = None) -> str:
+               images: list[tuple[str, Path]] | None = None, notices: list[dict] = ()) -> str:
     import html as _h
     esc = _h.escape
 
@@ -1457,6 +1481,9 @@ def _mail_html(new: list[dict], recovered: list[dict],
         parts.append(_page_compare_html(rows[0], images))
     if recovered:
         parts.append(f"<p><b>복구됨 {len(recovered)}건</b></p>" + table(recovered))
+    if notices:
+        parts.append('<p style="color:#5B666B;margin-top:16px"><b>※ 이전 메일 정정</b><br>'
+                     + "<br>".join(esc(n["text"]) for n in notices) + "</p>")
     parts.append('<p style="color:#888;margin-top:16px">제품, 문구만 바뀐 건 메일로 알리지 않습니다. 제목 문구가 바뀐 시점은 기록에 남습니다.'
                  + (" 지금까지의 기록은 첨부한 history HTML 에서 건별로 펼쳐 볼 수 있습니다." if MAIL_ATTACH_HISTORY else "") + '</p></div>')
     return "".join(parts)
@@ -1469,12 +1496,26 @@ def _embed_images(html: str, images: list[tuple[str, Path]]) -> str:
     return html
 
 
+def _load_notices() -> list[dict]:
+    return _load_json(NOTICES_JSON).get("notices", [])
+
+
+def _drop_noticed_events(notices: list[dict]) -> None:
+    """정정 대상 건을 기록(_events.json)에서 지운다. 이전 버전 HTML 과 _history.csv 에는 남는다."""
+    drop = {(d["start"], d["url"]) for n in notices for d in n.get("drop_events", [])}
+    events = _load_events()
+    left = [e for e in events if not any((e["start"], u) in drop for u in e["urls"])]
+    if len(left) < len(events):
+        _save_json(EVENTS_JSON, {"events": left})
+        logger.info("🧹 정정한 기록 %d건을 지움", len(events) - len(left))
+
+
 def _load_events() -> list[dict]:
     return _load_json(EVENTS_JSON).get("events", [])
 
 
 def _update_events(run_at: str, new: list[dict], open_keys: dict[str, dict], checked: set[str], rebased: set[str],
-                   copies: list[dict] = ()) -> None:
+                   copies: list[dict] = (), moved: set[str] = frozenset()) -> None:
     """새 문제를 기록에 더하고, 더 이상 안 보이는 문제에 끝난 시각을 적는다. 이미 열려 있는 문제는 다시 더하지 않는다
     (메일이 실패해 다음 실행에 '새 문제' 로 또 오는 경우)."""
     events = _load_events()
@@ -1483,6 +1524,8 @@ def _update_events(run_at: str, new: list[dict], open_keys: dict[str, dict], che
             continue
         if any(u in rebased for u in e["urls"]):
             e["end"], e["how"] = run_at, "바뀐 상태를 새 기준으로 반영"
+        elif all(u in moved for u in e["urls"] if u in checked):
+            e["end"], e["how"] = run_at, "다른 URL 로 넘어가 확인 중단"
         elif not any(k in open_keys for k in e["keys"]):
             e["end"], e["how"] = run_at, "복구됨"
     known = {k for e in events if not e["end"] for k in e["keys"]}
@@ -1580,7 +1623,7 @@ def _appendix_rows() -> list[dict]:
                 if cur and cur["run_at"] == r["run_at"]:
                     cur["kinds"].append(r["kind"])
                 else:
-                    last[r["url"]] = {"run_at": r["run_at"], "n": r["components"], "kinds": [r["kind"]]}
+                    last[r["url"]] = {"run_at": r["run_at"], "n": r["components"], "kinds": [r["kind"]], "detail": r["detail"]}
     base = _load_json(BASELINE_JSON)
     extra = {u for _, u in EXTRA_URLS}
     rows = [{"site": s, "url": u, "group": EXTRA_LABEL if u in extra else TARGET_LABEL,
@@ -1648,6 +1691,8 @@ def build_history_html(path: Path | None = None) -> Path | None:
         # 페이지가 아니라 그 안의 컴포넌트 이야기임이 보이게 적는다
         state = ", ".join(k if k in ("열기 실패", "대부분 사라짐") else f"컴포넌트 {bad.count(k)}개 {k}"
                           for k in dict.fromkeys(bad)) if bad else ("정상" if r["kinds"] else ("URL 없음" if not r["url"] else "확인 전"))
+        if MOVED_KIND in bad:
+            state = f"다른 URL 로 이동, 비교 안 함: {r['detail']}"
         ap.append(f'<tr data-site="{esc(r["site"])}"{"" if r["url"] else " class=no"}><td>{esc(r["group"])}</td><td><b>{esc(r["site"].upper())}</b></td>'
                   + (f'<td><a href="{esc(r["url"])}">{esc(r["url"])}</a></td>' if r["url"] else "<td>일정 워크북에 URL 없음</td>")
                   + f'<td>{esc(r["since"])}</td><td>{esc(r["run_at"])}</td><td>{esc(str(r["n"]))}</td>'
@@ -1702,7 +1747,9 @@ def send_mail(new: list[dict], recovered: list[dict], subject_tag: str = "") -> 
         subject = (f"{MAIL_SUBJECT_PREFIX}{subject_tag} {', '.join(head)} ({datetime.now():%m/%d})")
         mail.Subject = subject
         images: list[tuple[str, Path]] = []
-        mail.HTMLBody = _mail_html(new, recovered, images)
+        notices = _load_notices()
+        mail.HTMLBody = _mail_html(new, recovered, images, notices)
+        _drop_noticed_events(notices)       # 아래에서 만드는 기록 HTML 에 안 들어가게
         for cid, path in images:
             inline = mail.Attachments.Add(str(path))
             inline.PropertyAccessor.SetProperty(_MAPI_ATTACH_CONTENT_ID, cid)
@@ -1719,6 +1766,8 @@ def send_mail(new: list[dict], recovered: list[dict], subject_tag: str = "") -> 
                 if s.exists():
                     mail.Attachments.Add(str(s))
         mail.Send()
+        if notices:
+            _save_json(NOTICES_JSON, {"notices": []})
         # Send() 뒤에는 mail 객체를 읽지 않는다 (보낸편지함으로 옮겨져 '항목이 삭제되었거나 옮겨졌습니다' 가 난다)
         logger.info("📧 메일 발송: %s", subject)
         return subject
@@ -1779,8 +1828,9 @@ def move_alert_mails(wait_sec: int = 0, subject: str = "") -> int:
 # ─── 실행 ──────────────────────────────────────────────────────────
 
 def check_one(browser, site: str, url: str, base: list[dict] | None, stamp: str,
-              slots: dict | None = None) -> dict:
-    res = {"site": site, "url": url, "now": None, "issues": [], "shot": None, "error": ""}
+              slots: dict | None = None, expect: str = "") -> dict:
+    res = {"site": site, "url": url, "now": None, "issues": [], "shot": None, "error": "", "moved": "", "final": ""}
+    seen: dict = {}
     # 기준 캡처가 없는 컴포넌트가 있으면 이번에 컴포넌트마다 찍어 둔다 (기준 첫 저장, 기능 추가 직후 1회)
     need_comp_shots = COMP_SHOTS and (base is None or any("shot" not in c for c in base))
     ukey = _url_key(url)
@@ -1790,10 +1840,13 @@ def check_one(browser, site: str, url: str, base: list[dict] | None, stamp: str,
     try:
         now = _open_and_read(browser, url, fresh,
                              comp_dir=OUTPUT_DIR / BASELINE_SHOT_SUBDIR / ukey if need_comp_shots else None,
-                             comp_prefix=stamp, site=site, slots=slots)
+                             comp_prefix=stamp, site=site, slots=slots, expect=expect, seen=seen)
+    except PageMoved as e:
+        res["moved"] = str(e)
+        return res
     except Exception as e:
         now, res["error"] = [], str(e).splitlines()[0][:150]
-    fresh_comps = now
+    fresh_comps, res["final"] = now, seen.get("final", "")
     issues = compare(base, now) if base is not None else ([] if now else
                                                          [{"kind": "열기 실패", "type": "-", "n": 0, "detail": res["error"] or "컴포넌트 0개"}])
     if issues:
@@ -1801,8 +1854,12 @@ def check_one(browser, site: str, url: str, base: list[dict] | None, stamp: str,
         shot = OUTPUT_DIR / SHOT_SUBDIR / f"{CAMPAIGN_TAG}_{site}_{stamp}_{ukey[:4]}.jpg"
         try:
             now2 = _open_and_read(browser, url, shot, comp_dir=OUTPUT_DIR / SHOT_SUBDIR / f"{stamp}_{ukey}",
-                                  comp_prefix=site)
+                                  comp_prefix=site, expect=expect)
             res["error"] = ""
+        except PageMoved as e:
+            fresh.unlink(missing_ok=True)
+            res["moved"] = str(e)
+            return res
         except Exception as e:
             now2, res["error"] = [], str(e).splitlines()[0][:150]
         issues2 = compare(base, now2) if base is not None else ([] if now2 else issues)
@@ -1864,10 +1921,15 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
             try:
                 for site, url in chunk:
                     re_base = bool(rebaseline) and (rebaseline.lower() == site or rebaseline.lower() in url.lower())
-                    base = None if re_base else baseline.get(url, {}).get("components")
-                    r = check_one(browser, site, url, base, stamp, slots)
+                    prev = baseline.get(url, {})
+                    # reset = 넘어간 페이지가 섞여 못 쓰는 기준. 원래 URL 로 돌아오면 그때 상태로 다시 잡는다
+                    base = None if re_base or prev.get("reset") else prev.get("components")
+                    r = check_one(browser, site, url, base, stamp, slots, expect="" if re_base else prev.get("final") or url)
                     r["rebaselined"] = re_base
                     out.append(r)
+                    if r["moved"]:
+                        logger.info("↪️ %s %s: 다른 URL 로 넘어가 비교하지 않음 → %s", site, url, r["moved"])
+                        continue
                     logger.info("%s %s %s: 컴포넌트 %d개%s", "⚠️" if r["issues"] else "✅", site, url,
                                 len(r["now"] or []), ", " + "; ".join(f"{i['kind']} {i['type']}" for i in r["issues"]) if r["issues"] else "")
             finally:
@@ -1885,10 +1947,15 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
     open_keys: dict[str, dict] = {}
     for r in results:
         url = r["url"]
+        if r["moved"]:
+            hist.append([run_at, r["site"], url, "", MOVED_KIND, "", "", r["moved"]])
+            continue
         if r["now"]:
             prev = baseline.get(url)
-            if prev is None or r["rebaselined"]:
+            if prev is None or prev.get("reset") or r["rebaselined"]:
                 baseline[url] = {"site": r["site"], "since": run_at, "components": r["now"]}
+                if r["final"] and not _same_page(url, r["final"]):
+                    baseline[url]["final"] = r["final"]     # 넘어간 페이지를 기준으로 받은 경우. 다음부터 이 URL 과 비교한다
                 logger.info("📌 기준 저장: %s %s (%d개)", r["site"], url, len(r["now"]))
             else:
                 prev["components"] = merge_baseline(prev["components"], r["now"])
@@ -1912,12 +1979,15 @@ def run(sites_filter: list[str] | None, mail: bool, rebaseline: str | None, rese
     # 기준을 다시 잡은 페이지의 열린 알림은 '복구됨' 으로 알리지 않고 지운다 (의도된 변경으로 받아들인 것)
     rebased = {r["url"] for r in results if r["rebaselined"] and r["now"]}
     alerts = {k: v for k, v in alerts.items() if v.get("url") not in rebased}
+    # 다른 URL 로 넘어간 페이지의 열린 알림도 복구가 아니므로 알리지 않고 지운다
+    moved = {r["url"] for r in results if r["moved"]}
+    alerts = {k: v for k, v in alerts.items() if v.get("url") not in moved}
     recovered = [v for k, v in alerts.items() if k not in open_keys and v.get("url") in target_urls]
 
     _append_history(hist)               # 메일에 붙는 기록 HTML 이 이번 결과까지 읽도록 먼저 쓴다
     before = _load_events()
     try:
-        _update_events(run_at, new, open_keys, {r["url"] for r in results}, rebased, copies)
+        _update_events(run_at, new, open_keys, {r["url"] for r in results}, rebased, copies, moved)
     except Exception as e:
         logger.warning("⚠️ 기록 갱신 실패: %s", e)
     sent = ""
